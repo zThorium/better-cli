@@ -47,6 +47,9 @@ A pixel mascot next to your prompt. It is **unique per session**, so you know wh
 | *(always on)* | **Risk alerts** (visual only) on `rm -rf`, `push --force`, `reset --hard`, `DROP TABLE`... |
 | `/notify` | **Native notifications** when a long turn ends, a turn fails, or another session writes to you. Only when the terminal is in the background. |
 | `/sessions` | **Every open session** in a side pane: color, name, branch, thinking or idle. Click to copy the resume command. |
+| `/sessions` | Every open terminal grouped by project: state (thinking, idle, waiting for permission), branch with PR status, diff, and memory use per session. |
+| `/timeline` | A saved history of the session: commits, tests, edited files, alerts, permissions, messages between sessions, branch and PR changes. Survives reloads and `--resume`. |
+| `/bc-close` | Closes every better-cli pane. |
 | Dock icons | Three clickable icons at the bottom left, beside the mascot: `▤` files, `◫` sessions, `≡` timeline. No commands to remember. |
 | `/files` | A side pane with tabs: **Files** (what you attached and what Claude read, created or edited, color-coded by type), **Changes** (every modified file with its `+/−`), **Checks** (each CI check of your PR with its status). Click to copy a path or URL. |
 | `/bc-lang en\|es` | Interface language. Follows your `LANG` by default (English or Spanish). |

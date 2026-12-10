@@ -13,7 +13,7 @@ const SESSION_BEAT_MS = 10000
 const MAX_FILES = 100
 const files = atom({ plugin: 'better-cli', key: 'files' } as const, [], { shape: 'files-1' })
 
-const sessions = atom({ plugin: 'better-cli', key: 'sessions' } as const, [], { shape: 'sessions-3' })
+const sessions = atom({ plugin: 'better-cli', key: 'sessions' } as const, [], { shape: 'sessions-4' })
 const live = atom({ plugin: 'better-cli', key: 'live' } as const, null, { shape: 'live-1' })
 const last = atom({ plugin: 'better-cli', key: 'last' } as const, null, { shape: 'last-1' })
 const timeline = atom({ plugin: 'better-cli', key: 'timeline' } as const, [], { shape: 'timeline-1' })
@@ -90,6 +90,9 @@ const TEXT = {
     prFailed: 'Could not create the PR (is the branch pushed and gh signed in?)',
     filesChanged: (n: number) => `${n} files changed`,
     prStates: { OPEN: 'Open', MERGED: 'Merged', CLOSED: 'Closed', DRAFT: 'Draft' } as Record<string, string>,
+    panesClosed: 'better-cli: all panes closed',
+    ev: { started: 'Session started', interrupted: 'Turn interrupted', failedTurn: 'Turn ended with an error', peerGot: 'Message from another session', peerSent: 'Message sent to another session', toolFailed: (tool: string) => `${tool} failed`, subagent: (what: string) => `Subagent: ${what}`, branch: (name: string) => `Switched to branch ${name}`, pr: (n: number, state: string) => `PR #${n} is now ${state}`, web: (what: string) => `Web: ${what}` },
+    timelineEmpty: 'Commits, tests, edited files, alerts and permissions will show up here.',
     tabFiles: 'Files',
     tabChanges: 'Changes',
     tabChecks: 'Checks',
@@ -134,7 +137,7 @@ const TEXT = {
     sessionsClosed: 'Sessions pane closed.',
     noRoom: 'No room for the pane: the terminal needs at least 110 columns.',
     helpText: 'better-cli commands: /files (files, changes, checks) · /sessions (every open terminal) · /timeline · /notify · /chips · /bc-lang · /mascot-color · /mascot-card · /rename <name> gives this session its color',
-    welcomeTip: 'better-cli: /rename <name> gives this session a color · /better-cli lists every command',
+    welcomeTip: 'better-cli: /rename <name> gives this session a color · /better-cli lists every command · /bc-close closes all panes',
     waitingLabel: (what: string) => `⏸ waiting: ${what}`,
     waitingKinds: { 'permission prompt': 'permission', 'input needed': 'your input', 'dialog open': 'a dialog', 'goal proposal': 'a goal', 'sandbox request': 'sandbox', 'worker request': 'a worker' } as Record<string, string>,
     waitingNotify: (what: string, f: string) => `Claude is waiting for ${what} · ${f}`,
@@ -166,6 +169,9 @@ const TEXT = {
     prFailed: 'No se pudo crear el PR (¿la rama está subida y gh con sesión?)',
     filesChanged: (n: number) => `${n} archivos cambiados`,
     prStates: { OPEN: 'Abierto', MERGED: 'Mergeado', CLOSED: 'Cerrado', DRAFT: 'Borrador' } as Record<string, string>,
+    panesClosed: 'better-cli: todos los paneles cerrados',
+    ev: { started: 'Sesión iniciada', interrupted: 'Turno interrumpido', failedTurn: 'Turno terminó con error', peerGot: 'Mensaje de otra sesión', peerSent: 'Mensaje enviado a otra sesión', toolFailed: (tool: string) => `Falló ${tool}`, subagent: (what: string) => `Subagente: ${what}`, branch: (name: string) => `Cambió a la rama ${name}`, pr: (n: number, state: string) => `El PR #${n} ahora está ${state}`, web: (what: string) => `Web: ${what}` },
+    timelineEmpty: 'Aquí aparecerán commits, tests, archivos editados, alertas y permisos.',
     tabFiles: 'Archivos',
     tabChanges: 'Cambios',
     tabChecks: 'Checks',
@@ -298,6 +304,18 @@ async function refreshRepoUnsafe($: EngineInterface, force: boolean) {
       await $.store.set(cacheKey, { at: now, prs, hasGh, checks })
     }
   }
+  const before = (await $.state.get({ plugin: 'better-cli', key: 'repo' } as const)).value as RepoInfo | null | undefined
+  if (before !== null && before !== undefined && before.folder === cwd.split('/').pop()) {
+    if (before.branch !== branch) {
+      await addTimeline($, '⎇', t().ev.branch(branch))
+    }
+    for (const pr of prs) {
+      const old = before.prs.find(one => one.number === pr.number)
+      if (old !== undefined && old.state !== pr.state) {
+        await addTimeline($, '⎇', t().ev.pr(pr.number, pr.state.toLowerCase()))
+      }
+    }
+  }
   const info: RepoInfo = { folder: cwd.split('/').pop() ?? cwd, branch, added, removed, prs, hasGh, changes, checks }
   await update($, repo, () => info)
 }
@@ -336,10 +354,31 @@ async function currentCost($: EngineInterface): Promise<number> {
   }
 }
 
+const ICON_COLORS: Record<string, string> = { '⚠': '#f85149', '✘': '#f85149', '■': '#d29922', '✔': '#3fb950', '✚': '#3fb950', '✎': '#d29922', '▶': '#58a6ff', '⏸': '#ff9b54', '✉': '#ffd866', '⎇': '#a371f7', '◇': '#39c5cf', '●': '#8b949e' }
+const TIMELINE_KEEP = 80
+const TIMELINE_SESSIONS = 15
+
 async function addTimeline($: EngineInterface, icon: string, text: string) {
   const now = await $.clock.now()
-  const at = `+${Math.round((now - sessionStartedAt) / 60000)}m`
-  await update($, timeline, list => [...list, { at, icon, text }].slice(-60))
+  const at = new Date(now).toTimeString().slice(0, 5)
+  const list = [...(await read($, timeline)), { at, icon, text }].slice(-TIMELINE_KEEP)
+  await update($, timeline, () => list)
+  const id = await $.session.id()
+  await $.store.set(`timeline:${id}`, list)
+  const known = (((await $.store.get('timeline-ids')) as { id: string; at: number }[] | undefined) ?? []).filter(one => one.id !== id)
+  const next = [...known, { id, at: now }].sort((x, y) => y.at - x.at)
+  for (const old of next.slice(TIMELINE_SESSIONS)) {
+    await $.store.delete(`timeline:${old.id}`)
+  }
+  await $.store.set('timeline-ids', next.slice(0, TIMELINE_SESSIONS))
+}
+
+async function restoreTimeline($: EngineInterface) {
+  const id = await $.session.id()
+  const saved = (await $.store.get(`timeline:${id}`)) as TimelineItem[] | undefined
+  if (saved !== undefined && (await read($, timeline)).length === 0) {
+    await update($, timeline, () => saved)
+  }
 }
 
 async function tickTurn($: EngineInterface) {
@@ -378,7 +417,24 @@ let myId = ''
 
 type SessionRows = Record<string, SessionRow>
 
+const MEMORY_SCRIPT = 'p=$PPID; for i in 1 2 3 4 5 6; do c=$(ps -o comm= -p $p); case "$c" in *claude*) ps -o rss= -p $p | tr -d " "; exit;; esac; p=$(ps -o ppid= -p $p | tr -d " "); [ -z "$p" ] && exit; done'
+const MEMORY_REFRESH_MS = 30000
+let memoryMb = 0
+let memoryAt = 0
+
+async function measureMemory($: EngineInterface) {
+  const now = await $.clock.now()
+  if (now - memoryAt < MEMORY_REFRESH_MS) {
+    return
+  }
+  memoryAt = now
+  const run = await $.process.run(['sh', '-c', MEMORY_SCRIPT]).catch(() => null)
+  const kb = run !== null && run.exitCode === 0 ? Number(run.stdout.trim()) : 0
+  memoryMb = Number.isFinite(kb) ? Math.round(kb / 1024) : 0
+}
+
 async function publishSelf($: EngineInterface) {
+  await measureMemory($)
   const id = await $.session.id()
   myId = id
   const mascot = (await $.state.get({ plugin: 'session-mascot', key: 'mascot' } as const)).value
@@ -395,7 +451,7 @@ async function publishSelf($: EngineInterface) {
     }
     const pr = info?.prs.find(one => one.state === 'OPEN') ?? info?.prs[0]
     const prInfo = pr === undefined ? null : { number: pr.number, icon: prStatus(pr).icon, color: prStatus(pr).color, kind: prStatus(pr).kind }
-    rows[id] = { id, name: mascot?.name ?? '', color: mascot?.color ?? '#8b949e', branch: info?.branch ?? '', folder, status: engineStatus === 'waiting' ? 'waiting' : isBusy ? 'busy' : 'idle', waitingFor, at: now, added: info?.added ?? 0, removed: info?.removed ?? 0, pr: prInfo }
+    rows[id] = { id, name: mascot?.name ?? '', color: mascot?.color ?? '#8b949e', branch: info?.branch ?? '', folder, status: engineStatus === 'waiting' ? 'waiting' : isBusy ? 'busy' : 'idle', waitingFor, at: now, added: info?.added ?? 0, removed: info?.removed ?? 0, pr: prInfo, memoryMb }
     const written = await $.store.set('sessions', rows, { ifVersion: held.version })
     if (written.isSet) {
       await update($, sessions, () => Object.values(rows).sort((a, b) => `${a.folder}${a.id}`.localeCompare(`${b.folder}${b.id}`)))
@@ -440,13 +496,14 @@ async function pollDock($: EngineInterface) {
     return
   }
   dockSeen = request.at
-  const problem = await togglePane($, request.name)
-  if (problem !== '') {
-    $.ui.toast(problem)
+  if ((await togglePane($, request.name)) === 'noroom') {
+    $.ui.toast(t().noRoom)
   }
 }
 
-async function togglePane($: EngineInterface, name: string): Promise<string> {
+type PaneOutcome = 'opened' | 'closed' | 'noroom'
+
+async function togglePane($: EngineInterface, name: string): Promise<PaneOutcome> {
   if (name === 'files') {
     void refreshRepo($)
   } else if (name === 'sessions') {
@@ -454,14 +511,23 @@ async function togglePane($: EngineInterface, name: string): Promise<string> {
   }
   const target = { files: [PANE, t().filesPaneTitle], sessions: [SESSIONS_PANE, t().sessionsPaneTitle], timeline: [TIMELINE_PANE, t().timelineTitle] }[name]
   if (target === undefined) {
-    return ''
+    return 'closed'
   }
-  if ((await $.ui.panes()).some(pane => pane.id === target[0])) {
+  const existing = (await $.ui.panes()).find(pane => pane.id === target[0])
+  if (existing !== undefined && existing.isShown) {
     await $.ui.close({ id: target[0] })
-    return ''
+    return 'closed'
   }
   const opened = await $.ui.open({ id: target[0], title: target[1], columns: 42, closeOnEscape: true })
-  return opened.isPlaced ? '' : t().noRoom
+  return opened.isPlaced ? 'opened' : 'noroom'
+}
+
+async function closeAllPanes($: EngineInterface) {
+  for (const pane of await $.ui.panes()) {
+    if (pane.id === PANE || pane.id === SESSIONS_PANE || pane.id === TIMELINE_PANE) {
+      await $.ui.close({ id: pane.id })
+    }
+  }
 }
 
 export const register: Register = on => {
@@ -476,6 +542,7 @@ export const register: Register = on => {
       argumentHint: '[on|off|segundos|blurred|always]',
     })
     await $.command.register({ name: 'files', description: 'Show or hide the side pane with attached and generated files' })
+    await $.command.register({ name: 'bc-close', description: 'Close every better-cli pane' })
     await $.command.register({ name: 'better-cli', description: 'List every better-cli command' })
     await $.command.register({ name: 'bc-lang', description: 'Interface language: en or es', argumentHint: '[en|es]' })
     const savedLang = await $.store.get('lang')
@@ -487,6 +554,10 @@ export const register: Register = on => {
     }
     await $.command.register({ name: 'sessions', description: 'Show or hide the pane with every open session' })
     sessionStartedAt = await $.clock.now()
+    await restoreTimeline($)
+    if ((await read($, timeline)).length === 0) {
+      await addTimeline($, '●', t().ev.started)
+    }
     await $.command.register({ name: 'timeline', description: 'Show or hide the session timeline pane' })
     await $.command.register({ name: 'chips', description: 'Tool chips under each tool call: on or off', argumentHint: '[on|off]' })
     const savedChips = await $.store.get('chips')
@@ -505,7 +576,7 @@ export const register: Register = on => {
     })
     dockPoll?.cancel()
     dockPoll = $.clock.every(700, () => {
-      void pollDock($)
+      pollDock($).catch(() => undefined)
     })
     return next(e)
   })
@@ -520,24 +591,13 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'files' }, async $ => {
-    void refreshRepo($)
-    const isOpen = (await $.ui.panes()).some(pane => pane.id === PANE)
-    if (isOpen) {
-      await $.ui.close({ id: PANE })
-      return { text: t().filesClosed }
-    }
-    const opened = await $.ui.open({ id: PANE, title: t().filesPaneTitle, columns: 42, closeOnEscape: true })
-    return { text: opened.isPlaced ? t().filesOpened : t().noRoom }
+    const outcome = await togglePane($, 'files')
+    return { text: outcome === 'noroom' ? t().noRoom : outcome === 'opened' ? t().filesOpened : t().filesClosed }
   })
 
   on('command.run', { command: 'timeline' }, async $ => {
-    const isOpen = (await $.ui.panes()).some(pane => pane.id === TIMELINE_PANE)
-    if (isOpen) {
-      await $.ui.close({ id: TIMELINE_PANE })
-      return { text: t().timelineClosed }
-    }
-    const opened = await $.ui.open({ id: TIMELINE_PANE, title: t().timelineTitle, columns: 42, closeOnEscape: true })
-    return { text: opened.isPlaced ? t().timelineOpened : t().noRoom }
+    const outcome = await togglePane($, 'timeline')
+    return { text: outcome === 'noroom' ? t().noRoom : outcome === 'opened' ? t().timelineOpened : t().timelineClosed }
   })
 
   on('command.run', { command: 'chips' }, async ($, e) => {
@@ -568,6 +628,11 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('command.run', { command: 'bc-close' }, async $ => {
+    await closeAllPanes($)
+    return { text: t().panesClosed }
+  })
+
   on('command.run', { command: 'better-cli' }, async () => ({ text: t().helpText }))
 
   on('command.run', { command: 'bc-lang' }, async ($, e) => {
@@ -581,14 +646,8 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'sessions' }, async $ => {
-    void publishSelf($)
-    const isOpen = (await $.ui.panes()).some(pane => pane.id === SESSIONS_PANE)
-    if (isOpen) {
-      await $.ui.close({ id: SESSIONS_PANE })
-      return { text: t().sessionsClosed }
-    }
-    const opened = await $.ui.open({ id: SESSIONS_PANE, title: t().sessionsPaneTitle, columns: 42, closeOnEscape: true })
-    return { text: opened.isPlaced ? t().sessionsOpened : t().noRoom }
+    const outcome = await togglePane($, 'sessions')
+    return { text: outcome === 'noroom' ? t().noRoom : outcome === 'opened' ? t().sessionsOpened : t().sessionsClosed }
   })
 
   on('command.run', { command: 'notify' }, async ($, e) => {
@@ -615,6 +674,11 @@ export const register: Register = on => {
       const isMainLoop = e.agentId === undefined
       if (isMainLoop) {
         await finishTurn($, Math.round(e.durationMs / 1000))
+        if (e.isAborted) {
+          await addTimeline($, '■', t().ev.interrupted)
+        } else if (e.reason === 'error' || e.reason === 'refusal') {
+          await addTimeline($, '✘', t().ev.failedTurn)
+        }
       }
       const settings = await loadNotify($)
       const seconds = Math.round(e.durationMs / 1000)
@@ -628,9 +692,21 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('session.send', async ($, e, next) => {
+    await safe(async () => {
+      if (e.agentId === undefined) {
+        await addTimeline($, '✉', t().ev.peerSent)
+      }
+    })
+    return next(e)
+  })
+
   on('session.receive', async ($, e, next) => {
     await safe(async () => {
       const isPeer = e.origin.kind === 'peer' || e.origin.kind === 'peer-send-message'
+      if (e.agentId === undefined && isPeer) {
+        await addTimeline($, '✉', t().ev.peerGot)
+      }
       if (e.agentId === undefined && isPeer && (await shouldNotify($, await loadNotify($)))) {
         const folder = (await $.session.cwd()).split('/').pop() ?? ''
         void $.ui.notify(t().peerWrote(folder), { title: 'Claude Code' })
@@ -675,6 +751,17 @@ export const register: Register = on => {
     })
     const ran = await next(e)
     await safe(async () => {
+      if (e.agentId === undefined) {
+        if ((ran as { isError?: boolean } | undefined)?.isError === true) {
+          await addTimeline($, '✘', t().ev.toolFailed(e.tool))
+        } else if (e.tool === 'Task' || e.tool === 'Agent') {
+          const description = (e as unknown as { description?: string }).description
+          await addTimeline($, '◇', t().ev.subagent(typeof description === 'string' ? description : e.tool))
+        } else if (e.tool === 'WebFetch') {
+          const url = (e as unknown as { url?: string }).url
+          await addTimeline($, '●', t().ev.web(typeof url === 'string' ? (url.split('/')[2] ?? url) : 'fetch'))
+        }
+      }
       if (typeof command === 'string') {
         const label = /\bgit\s+commit\b/.test(command) ? t().commit : /\bgit\s+push\b/.test(command) ? t().push : /\b(test|jest|vitest|pytest)\b/.test(command) ? t().tests : null
         if (label !== null) {
@@ -757,19 +844,19 @@ export const register: Register = on => {
     const items = await read($, timeline)
     const width = Math.max(12, (e.props.bodyColumns ?? 30) - 10)
     if (items.length === 0) {
-      return <Text dimColor>{t().noEvents}</Text>
+      return <Text dimColor>{t().timelineEmpty}</Text>
     }
     return (
       <Box flexDirection="column">
         <Box flexDirection="row">
           <Text bold>{t().timelineTitle}</Text>
           <Text>{'  '}</Text>
-          <Button key="close" label="✕" onPress={() => $.ui.close({ id: TIMELINE_PANE })} />
+          <Button key="close" label="  ✕  " onPress={() => $.ui.close({ id: TIMELINE_PANE })} />
         </Box>
         {items.slice().reverse().map((item: TimelineItem, i: number) => (
           <Text key={i}>
             <Text dimColor>{`${item.at.padStart(5)} `}</Text>
-            <Text color={item.icon === '⚠' ? PR_COLORS.CLOSED : item.icon === '✔' ? PR_COLORS.OPEN : undefined}>{`${item.icon} `}</Text>
+            <Text color={ICON_COLORS[item.icon]}>{`${item.icon} `}</Text>
             {shorten(item.text, width)}
           </Text>
         ))}
@@ -779,7 +866,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: SESSIONS_PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const rows = (await read($, sessions)).map(row => ({ ...row, pr: row.pr ?? null, added: row.added ?? 0, removed: row.removed ?? 0, waitingFor: row.waitingFor ?? '', folder: row.folder ?? '' }))
+    const rows = (await read($, sessions)).map(row => ({ ...row, memoryMb: row.memoryMb ?? 0, pr: row.pr ?? null, added: row.added ?? 0, removed: row.removed ?? 0, waitingFor: row.waitingFor ?? '', folder: row.folder ?? '' }))
     const width = Math.max(12, (e.props.bodyColumns ?? 30) - 8)
 
     if (rows.length === 0) {
@@ -789,9 +876,9 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Box flexDirection="row">
-          <Text bold>{`${t().sessionsTitle(rows.length)}${rows.some(row => row.status === 'waiting') ? ` · ⏸ ${rows.filter(row => row.status === 'waiting').length}` : ''}`}</Text>
+          <Text bold>{`${t().sessionsTitle(rows.length)}${rows.some(row => row.status === 'waiting') ? ` · ⏸ ${rows.filter(row => row.status === 'waiting').length}` : ''}${rows.some(row => row.memoryMb > 0) ? ` · ▥ ${rows.reduce((sum, row) => sum + row.memoryMb, 0)} MB` : ''}`}</Text>
           <Text>{'  '}</Text>
-          <Button key="close" label="✕" onPress={() => $.ui.close({ id: SESSIONS_PANE })} />
+          <Button key="close" label="  ✕  " onPress={() => $.ui.close({ id: SESSIONS_PANE })} />
         </Box>
         {[...new Set(rows.map(row => row.folder))].map(folder => (
           <Box key={folder} flexDirection="column" marginTop={1}>
@@ -816,6 +903,7 @@ export const register: Register = on => {
                     <Text color={row.pr?.color ?? GRAY}>{`    ⎇ ${shorten(row.branch || '—', width - 8)}`}</Text>
                     {row.pr !== null && <Text color={row.pr.color}>{` ${row.pr.icon} #${row.pr.number}`}</Text>}
                   </Box>
+                  {row.memoryMb > 0 && <Text color={row.memoryMb > 800 ? PR_COLORS.CLOSED : row.memoryMb > 400 ? YELLOW : GRAY}>{`    ▥ ${row.memoryMb} MB`}</Text>}
                   {(row.added > 0 || row.removed > 0) && (
                     <Text>
                       {'    '}
@@ -880,7 +968,7 @@ export const register: Register = on => {
             <Text dimColor>{info === null ? '' : `⎇ ${info.branch}`}</Text>
           )}
           <Text>{'  '}</Text>
-          <Button key="close" label="✕" onPress={() => $.ui.close({ id: PANE })} />
+          <Button key="close" label="  ✕  " onPress={() => $.ui.close({ id: PANE })} />
         </Box>
         <Box flexDirection="row" marginBottom={1}>
           {([['files', t().tabFiles, 0], ['changes', t().tabChanges, info?.changes.length ?? 0], ['checks', t().tabChecks, info?.checks.length ?? 0]] as [PaneTab, string, number][]).map(([id, label, count]) => (

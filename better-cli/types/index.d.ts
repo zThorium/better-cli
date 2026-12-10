@@ -7,7 +7,7 @@ export type RepoInfo = { folder: string; branch: string; added: number; removed:
 export type PaneTab = 'files' | 'changes' | 'checks'
 
 export type SessionPr = { number: number; icon: string; color: string; kind: string }
-export type SessionRow = { id: string; name: string; color: string; branch: string; folder: string; status: 'busy' | 'idle' | 'waiting'; waitingFor: string; at: number; added: number; removed: number; pr: SessionPr | null }
+export type SessionRow = { id: string; name: string; color: string; branch: string; folder: string; status: 'busy' | 'idle' | 'waiting'; waitingFor: string; at: number; added: number; removed: number; pr: SessionPr | null; memoryMb: number }
 
 export type LiveTurn = { seconds: number; tools: number; cost: number }
 export type TimelineItem = { at: string; icon: string; text: string }
