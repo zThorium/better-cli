@@ -1,7 +1,10 @@
 export type FileKind = 'attached' | 'read' | 'written' | 'edited'
 export type FileEntry = { path: string; kind: FileKind }
 export type PullRequest = { number: number; title: string; state: 'OPEN' | 'MERGED' | 'CLOSED'; isDraft: boolean; url: string; mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN'; checks: 'pass' | 'fail' | 'pending' | 'none' }
-export type RepoInfo = { folder: string; branch: string; added: number; removed: number; prs: PullRequest[]; hasGh: boolean }
+export type CheckItem = { name: string; state: 'pass' | 'fail' | 'pending'; url: string }
+export type ChangeItem = { path: string; added: number; removed: number; isNew: boolean }
+export type RepoInfo = { folder: string; branch: string; added: number; removed: number; prs: PullRequest[]; hasGh: boolean; changes: ChangeItem[]; checks: CheckItem[] }
+export type PaneTab = 'files' | 'changes' | 'checks'
 
 export type SessionRow = { id: string; name: string; color: string; branch: string; folder: string; status: 'busy' | 'idle'; at: number }
 
@@ -10,7 +13,7 @@ export type TimelineItem = { at: string; icon: string; text: string }
 
 declare module 'claude-code' {
   interface PluginState {
-    'better-cli': { files: Shaped<FileEntry[]>; repo: Shaped<RepoInfo | null>; sessions: Shaped<SessionRow[]>; live: Shaped<LiveTurn | null>; last: Shaped<LiveTurn | null>; timeline: Shaped<TimelineItem[]>; chips: Shaped<boolean> }
+    'better-cli': { files: Shaped<FileEntry[]>; repo: Shaped<RepoInfo | null>; sessions: Shaped<SessionRow[]>; live: Shaped<LiveTurn | null>; last: Shaped<LiveTurn | null>; timeline: Shaped<TimelineItem[]>; chips: Shaped<boolean>; tab: Shaped<PaneTab> }
     'session-mascot': { mascot: { name: string; color: string } | null }
   }
 }

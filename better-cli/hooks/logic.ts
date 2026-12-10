@@ -1,10 +1,11 @@
-import type { PullRequest } from '../types'
+import type { CheckItem, ChangeItem, PullRequest } from '../types'
 
 export const PR_COLORS = { OPEN: '#3fb950', MERGED: '#a371f7', CLOSED: '#f85149', DRAFT: '#8b949e' }
 export const GRAY = '#8b949e'
 export const YELLOW = '#d29922'
 
-export type RawChecks = { conclusion?: string; status?: string; state?: string }[] | null
+export type RawCheck = { name?: string; context?: string; workflowName?: string; conclusion?: string; status?: string; state?: string; detailsUrl?: string; targetUrl?: string }
+export type RawChecks = RawCheck[] | null
 
 const FAILED = ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'ERROR']
 
@@ -20,6 +21,21 @@ export const checksOf = (rollup: RawChecks): PullRequest['checks'] => {
   }
   return 'pass'
 }
+
+const stateOfCheck = (c: RawCheck): CheckItem['state'] =>
+  FAILED.includes(c.conclusion ?? '') || FAILED.includes(c.state ?? '') ? 'fail' : (c.status !== undefined && c.status !== 'COMPLETED') || c.state === 'PENDING' ? 'pending' : 'pass'
+
+export const checkItems = (rollup: RawChecks): CheckItem[] =>
+  (rollup ?? []).map(c => ({ name: c.name ?? c.context ?? c.workflowName ?? 'check', state: stateOfCheck(c), url: c.detailsUrl ?? c.targetUrl ?? '' }))
+
+export const parseNumstat = (output: string): ChangeItem[] =>
+  output
+    .split('\n')
+    .filter(line => line.trim() !== '')
+    .map(line => {
+      const [added, removed, ...rest] = line.split('\t')
+      return { path: rest.join('\t'), added: Number(added) || 0, removed: Number(removed) || 0, isNew: false }
+    })
 
 export type PrKind = 'merged' | 'closed' | 'draft' | 'conflicts' | 'ciFail' | 'ciRunning' | 'ready' | 'open'
 

@@ -1,9 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { GRAY, PR_COLORS, YELLOW, checksOf, prStatus, riskOf, sgr } from './logic'
+import { GRAY, PR_COLORS, YELLOW, checkItems, checksOf, parseNumstat, prStatus, riskOf, sgr } from './logic'
 import type { RawChecks } from './logic'
-import type { FileEntry, FileKind, PullRequest, RepoInfo, SessionRow, TimelineItem } from '../types'
+import type { CheckItem, ChangeItem, FileEntry, FileKind, PaneTab, PullRequest, RepoInfo, SessionRow, TimelineItem } from '../types'
 
 const PANE = 'files'
 const SESSIONS_PANE = 'sessions'
@@ -18,7 +18,8 @@ const live = atom({ plugin: 'better-cli', key: 'live' } as const, null, { shape:
 const last = atom({ plugin: 'better-cli', key: 'last' } as const, null, { shape: 'last-1' })
 const timeline = atom({ plugin: 'better-cli', key: 'timeline' } as const, [], { shape: 'timeline-1' })
 const chips = atom({ plugin: 'better-cli', key: 'chips' } as const, true, { shape: 'chips-1' })
-const repo = atom({ plugin: 'better-cli', key: 'repo' } as const, null, { shape: 'repo-2' })
+const repo = atom({ plugin: 'better-cli', key: 'repo' } as const, null, { shape: 'repo-3' })
+const tab = atom({ plugin: 'better-cli', key: 'tab' } as const, 'files', { shape: 'tab-1' })
 
 type NotifySettings = { isEnabled: boolean; minSeconds: number; isOnlyBlurred: boolean }
 const DEFAULT_NOTIFY: NotifySettings = { isEnabled: true, minSeconds: 30, isOnlyBlurred: true }
@@ -82,6 +83,13 @@ let lang: Lang = 'en'
 
 const TEXT = {
   en: {
+    tabFiles: 'Files',
+    tabChanges: 'Changes',
+    tabChecks: 'Checks',
+    noChanges: 'No changes in the working tree.',
+    noChecks: 'No checks: open a PR or run gh auth login.',
+    newFile: 'new',
+    checksSummary: (ok: number, total: number) => `${ok}/${total} passing`,
     attached: 'Attached by you',
     changed: 'Created or edited by Claude',
     read: 'Read by Claude',
@@ -140,6 +148,13 @@ const TEXT = {
     sessionsPaneTitle: 'Sessions',
   },
   es: {
+    tabFiles: 'Archivos',
+    tabChanges: 'Cambios',
+    tabChecks: 'Checks',
+    noChanges: 'No hay cambios en el árbol de trabajo.',
+    noChecks: 'Sin checks: abre un PR o ejecuta gh auth login.',
+    newFile: 'nuevo',
+    checksSummary: (ok: number, total: number) => `${ok}/${total} pasando`,
     attached: 'Adjuntos por ti',
     changed: 'Creados o editados por Claude',
     read: 'Leídos por Claude',
@@ -225,30 +240,42 @@ async function refreshRepoUnsafe($: EngineInterface, force: boolean) {
     return
   }
   const branch = branchRun.stdout.trim()
-  const stat = await $.process.run(['git', 'diff', '--shortstat', 'HEAD'])
-  const added = Number(/(\d+) insertion/.exec(stat.stdout)?.[1] ?? 0)
-  const removed = Number(/(\d+) deletion/.exec(stat.stdout)?.[1] ?? 0)
+  const numstat = await $.process.run(['git', 'diff', '--numstat', 'HEAD'])
+  const untracked = await $.process.run(['git', 'ls-files', '--others', '--exclude-standard'])
+  const tracked = parseNumstat(numstat.stdout)
+  const fresh: ChangeItem[] = untracked.stdout
+    .split('\n')
+    .filter(line => line.trim() !== '')
+    .slice(0, 20)
+    .map(path => ({ path, added: 0, removed: 0, isNew: true }))
+  const changes = [...tracked.sort((x, y) => y.added + y.removed - (x.added + x.removed)), ...fresh].slice(0, 40)
+  const added = tracked.reduce((sum, c) => sum + c.added, 0)
+  const removed = tracked.reduce((sum, c) => sum + c.removed, 0)
   let prs: PullRequest[] = []
   let hasGh = false
+  let checks: CheckItem[] = []
   if (branch !== 'HEAD') {
     const cacheKey = `prs:${cwd}:${branch}`
     const now = await $.clock.now()
-    const cached = (await $.store.get(cacheKey)) as { at: number; prs: PullRequest[]; hasGh: boolean } | undefined
+    const cached = (await $.store.get(cacheKey)) as { at: number; prs: PullRequest[]; hasGh: boolean; checks?: CheckItem[] } | undefined
     if (!force && cached !== undefined && now - cached.at < PR_CACHE_MS) {
       prs = cached.prs
       hasGh = cached.hasGh
+      checks = cached.checks ?? []
     } else {
       const listed = await $.process
         .run(['gh', 'pr', 'list', '--head', branch, '--state', 'all', '--limit', '5', '--json', 'number,title,state,isDraft,url,mergeable,statusCheckRollup'])
         .catch(() => null)
       if (listed !== null && listed.exitCode === 0) {
         hasGh = true
-        prs = (JSON.parse(listed.stdout) as RawPr[]).map(({ statusCheckRollup, ...pr }) => ({ ...pr, checks: checksOf(statusCheckRollup) }))
+        const raw = JSON.parse(listed.stdout) as RawPr[]
+        prs = raw.map(({ statusCheckRollup, ...pr }) => ({ ...pr, checks: checksOf(statusCheckRollup) }))
+        checks = checkItems((raw.find(one => one.state === 'OPEN') ?? raw[0])?.statusCheckRollup ?? null)
       }
-      await $.store.set(cacheKey, { at: now, prs, hasGh })
+      await $.store.set(cacheKey, { at: now, prs, hasGh, checks })
     }
   }
-  const info: RepoInfo = { folder: cwd.split('/').pop() ?? cwd, branch, added, removed, prs, hasGh }
+  const info: RepoInfo = { folder: cwd.split('/').pop() ?? cwd, branch, added, removed, prs, hasGh, changes, checks }
   await update($, repo, () => info)
 }
 
@@ -693,6 +720,7 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const list = await read($, files)
     const info = await read($, repo)
+    const current = await read($, tab)
     const width = Math.max(12, (e.props.bodyColumns ?? 30) - 10)
     const lastPr = info?.prs.find(one => one.state === 'OPEN') ?? info?.prs[0]
     const branchColor = lastPr === undefined ? GRAY : prStatus(lastPr).color
@@ -704,6 +732,16 @@ export const register: Register = on => {
           <Text>{'  '}</Text>
           <Button key="close" label="✕" onPress={() => $.ui.close({ id: PANE })} />
         </Box>
+        <Box flexDirection="row" marginBottom={1}>
+          {([['files', t().tabFiles, 0], ['changes', t().tabChanges, info?.changes.length ?? 0], ['checks', t().tabChecks, info?.checks.length ?? 0]] as [PaneTab, string, number][]).map(([id, label, count]) => (
+            <Box key={id} flexDirection="row">
+              <Button key={id} label={count > 0 ? `${label} ${count}` : label} variant={current === id ? 'primary' : 'secondary'} onPress={() => update($, tab, () => id)} />
+              <Text>{' '}</Text>
+            </Box>
+          ))}
+        </Box>
+        {current === 'files' && (
+          <Box flexDirection="column">
         {info !== null && (
           <Box flexDirection="column" marginBottom={1}>
             <Text bold>{t().environment}</Text>
@@ -769,6 +807,81 @@ export const register: Register = on => {
             </Box>
           )
         })}
+          </Box>
+        )}
+        {current === 'changes' && (
+          <Box flexDirection="column">
+            {info === null || info.changes.length === 0 ? (
+              <Text dimColor>{t().noChanges}</Text>
+            ) : (
+              <Box flexDirection="column">
+                <Text>
+                  <Text color={PR_COLORS.OPEN}>{`+${info.added}`}</Text>
+                  {' '}
+                  <Text color={PR_COLORS.CLOSED}>{`−${info.removed}`}</Text>
+                  <Text dimColor>{`  ${info.changes.length} files`}</Text>
+                </Text>
+                {info.changes.map(change => {
+                  const { dir, base } = splitPath(change.path)
+                  return (
+                    <Box key={change.path} flexDirection="column" marginTop={1}>
+                      <Box flexDirection="row">
+                        <Text color={nameColor(base)} bold>{shorten(base, width - 12)}</Text>
+                        <Text>{'  '}</Text>
+                        {change.isNew ? (
+                          <Text color={PR_COLORS.OPEN}>{t().newFile}</Text>
+                        ) : (
+                          <Text>
+                            <Text color={PR_COLORS.OPEN}>{`+${change.added}`}</Text>
+                            {' '}
+                            <Text color={PR_COLORS.CLOSED}>{`−${change.removed}`}</Text>
+                          </Text>
+                        )}
+                        <Text>{'  '}</Text>
+                        <Button
+                          key="copy"
+                          label="⧉"
+                          onPress={() => {
+                            void $.ui.copy({ text: change.path, surface: e.surface })
+                            $.ui.toast(t().pathCopied)
+                          }}
+                        />
+                      </Box>
+                      {dir !== '' && <Text color="#6e7681">{`  ${shorten(dir, width)}`}</Text>}
+                    </Box>
+                  )
+                })}
+              </Box>
+            )}
+          </Box>
+        )}
+        {current === 'checks' && (
+          <Box flexDirection="column">
+            {info === null || info.checks.length === 0 ? (
+              <Text dimColor>{t().noChecks}</Text>
+            ) : (
+              <Box flexDirection="column">
+                <Text bold color={info.checks.every(c => c.state === 'pass') ? PR_COLORS.OPEN : info.checks.some(c => c.state === 'fail') ? PR_COLORS.CLOSED : YELLOW}>
+                  {t().checksSummary(info.checks.filter(c => c.state === 'pass').length, info.checks.length)}
+                </Text>
+                {info.checks.map(check => (
+                  <Box key={check.name} flexDirection="row" marginTop={1}>
+                    <Text color={check.state === 'pass' ? PR_COLORS.OPEN : check.state === 'fail' ? PR_COLORS.CLOSED : YELLOW}>
+                      {check.state === 'pass' ? '✓ ' : check.state === 'fail' ? '✗ ' : '◐ '}
+                    </Text>
+                    <Button
+                      label={shorten(check.name, width)}
+                      onPress={() => {
+                        void $.ui.copy({ text: check.url, surface: e.surface })
+                        $.ui.toast(t().prCopied)
+                      }}
+                    />
+                  </Box>
+                ))}
+              </Box>
+            )}
+          </Box>
+        )}
       </Box>
     )
   })

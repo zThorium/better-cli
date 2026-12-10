@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { checksOf, prStatus, riskOf } from './logic'
+import { checkItems, checksOf, parseNumstat, prStatus, riskOf } from './logic'
 import type { PullRequest } from '../types'
 
 const pr = (over: Partial<PullRequest>): PullRequest => ({
@@ -42,4 +42,23 @@ test('a failing check wins over a pending one', async () => {
   expect(checksOf([{ status: 'IN_PROGRESS' }])).toBe('pending')
   expect(checksOf([{ conclusion: 'SUCCESS', status: 'COMPLETED' }])).toBe('pass')
   expect(checksOf(null)).toBe('none')
+})
+
+test('check items keep each check with its own state', async () => {
+  const items = checkItems([
+    { name: 'build', conclusion: 'SUCCESS', status: 'COMPLETED', detailsUrl: 'u1' },
+    { name: 'lint', conclusion: 'FAILURE', status: 'COMPLETED' },
+    { name: 'e2e', status: 'IN_PROGRESS' },
+  ])
+  expect(items.map(i => i.state)).toEqual(['pass', 'fail', 'pending'])
+  expect(items[0].url).toBe('u1')
+  expect(checkItems(null)).toEqual([])
+})
+
+test('numstat is parsed per file, binaries count as zero', async () => {
+  const rows = parseNumstat('12\t3\tsrc/a.ts\n-\t-\tlogo.png\n')
+  expect(rows).toEqual([
+    { path: 'src/a.ts', added: 12, removed: 3, isNew: false },
+    { path: 'logo.png', added: 0, removed: 0, isNew: false },
+  ])
 })
