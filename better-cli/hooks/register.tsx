@@ -574,6 +574,8 @@ export const register: Register = on => {
     refresher = $.clock.every(60000, () => {
       void refreshRepo($)
     })
+    const staleRequest = (await $.state.get({ plugin: 'session-mascot', key: 'dock' } as const)).value as { at: number } | null | undefined
+    dockSeen = Math.max(dockSeen, staleRequest?.at ?? 0)
     dockPoll?.cancel()
     dockPoll = $.clock.every(700, () => {
       pollDock($).catch(() => undefined)
@@ -840,12 +842,9 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: TIMELINE_PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
     const items = await read($, timeline)
     const width = Math.max(12, (e.props.bodyColumns ?? 30) - 10)
-    if (items.length === 0) {
-      return <Text dimColor>{t().timelineEmpty}</Text>
-    }
     return (
       <Box flexDirection="column">
         <Box flexDirection="row">
@@ -853,6 +852,7 @@ export const register: Register = on => {
           <Text>{'  '}</Text>
           <Button key="close" label="  ✕  " onPress={() => $.ui.close({ id: TIMELINE_PANE })} />
         </Box>
+        {items.length === 0 && <Text dimColor>{t().timelineEmpty}</Text>}
         {items.slice().reverse().map((item: TimelineItem, i: number) => (
           <Text key={i}>
             <Text dimColor>{`${item.at.padStart(5)} `}</Text>
