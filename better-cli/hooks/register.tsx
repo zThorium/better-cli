@@ -94,7 +94,19 @@ const sgr = (hex: string): string => {
 
 const TAGS: Record<FileKind, string> = { attached: 'adj', read: 'leído', written: 'nuevo', edited: 'editado' }
 
+async function safe(fn: () => Promise<unknown>) {
+  try {
+    await fn()
+  } catch {
+    return
+  }
+}
+
 async function refreshRepo($: EngineInterface) {
+  await safe(() => refreshRepoUnsafe($))
+}
+
+async function refreshRepoUnsafe($: EngineInterface) {
   const cwd = await $.session.cwd()
   const branchRun = await $.process.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'])
   if (branchRun.exitCode !== 0) {
@@ -350,73 +362,88 @@ export const register: Register = on => {
   })
 
   on('turn.complete', async ($, e, next) => {
-    void refreshRepo($)
-    isBusy = false
-    void publishSelf($)
-    const isMainLoop = (e as { agentId?: string }).agentId === undefined
-    if (isMainLoop) {
-      await finishTurn($, Math.round(e.durationMs / 1000))
-    }
-    const settings = await loadNotify($)
-    const seconds = Math.round(e.durationMs / 1000)
-    const isFailure = e.reason === 'error' || e.reason === 'refusal'
-    if (isMainLoop && !e.isAborted && (isFailure || seconds >= settings.minSeconds) && (await shouldNotify($, settings))) {
-      const folder = (await $.session.cwd()).split('/').pop() ?? ''
-      const text = isFailure ? `El turno falló (${formatSeconds(seconds)}) · ${folder}` : `Turno terminado en ${formatSeconds(seconds)} · ${folder}`
-      void $.ui.notify(text, { title: 'Claude Code' })
-    }
+    await safe(async () => {
+      void refreshRepo($)
+      isBusy = false
+      void publishSelf($)
+      const isMainLoop = e.agentId === undefined
+      if (isMainLoop) {
+        await finishTurn($, Math.round(e.durationMs / 1000))
+      }
+      const settings = await loadNotify($)
+      const seconds = Math.round(e.durationMs / 1000)
+      const isFailure = e.reason === 'error' || e.reason === 'refusal'
+      if (isMainLoop && !e.isAborted && (isFailure || seconds >= settings.minSeconds) && (await shouldNotify($, settings))) {
+        const folder = (await $.session.cwd()).split('/').pop() ?? ''
+        const text = isFailure ? `El turno falló (${formatSeconds(seconds)}) · ${folder}` : `Turno terminado en ${formatSeconds(seconds)} · ${folder}`
+        void $.ui.notify(text, { title: 'Claude Code' })
+      }
+    })
     return next(e)
   })
 
   on('session.receive', async ($, e, next) => {
-    const isPeer = e.origin.kind === 'peer' || e.origin.kind === 'peer-send-message'
-    if (e.agentId === undefined && isPeer && (await shouldNotify($, await loadNotify($)))) {
-      const folder = (await $.session.cwd()).split('/').pop() ?? ''
-      void $.ui.notify(`Otra sesión te escribió · ${folder}`, { title: 'Claude Code' })
-    }
+    await safe(async () => {
+      const isPeer = e.origin.kind === 'peer' || e.origin.kind === 'peer-send-message'
+      if (e.agentId === undefined && isPeer && (await shouldNotify($, await loadNotify($)))) {
+        const folder = (await $.session.cwd()).split('/').pop() ?? ''
+        void $.ui.notify(`Otra sesión te escribió · ${folder}`, { title: 'Claude Code' })
+      }
+    })
     return next(e)
   })
 
   on('prompt.submit', async ($, e, next) => {
     if (e.command === undefined) {
-      isBusy = true
-      void publishSelf($)
-      await beginTurn($)
-      await addTimeline($, '›', e.text.replace(/\s+/g, ' ').slice(0, 40))
-      for (const attachment of e.attachments ?? []) {
-        pasted += attachment.filename === undefined ? 1 : 0
-        await remember($, attachment.filename ?? `[${attachment.type} ${pasted}]`, 'attached')
-      }
-      for (const mention of e.text.matchAll(/(?:^|\s)@([\w~./-]+\.\w+)/g)) {
-        await remember($, mention[1], 'attached')
-      }
+      await safe(async () => {
+        const wasBusy = isBusy
+        isBusy = true
+        void publishSelf($)
+        if (!wasBusy) {
+          void beginTurn($)
+        }
+        await addTimeline($, '›', 'Prompt enviado')
+        for (const attachment of e.attachments ?? []) {
+          pasted += attachment.filename === undefined ? 1 : 0
+          await remember($, attachment.filename ?? `[${attachment.type} ${pasted}]`, 'attached')
+        }
+        for (const mention of e.text.matchAll(/(?:^|\s)@([\w~./-]+\.\w+)/g)) {
+          await remember($, mention[1], 'attached')
+        }
+      })
     }
     return next(e)
   })
 
   on('tool.call', async ($, e, next) => {
-    turnTools += 1
     const command = e.tool === 'Bash' ? (e as unknown as { command?: string }).command : undefined
-    const risk = typeof command === 'string' ? riskOf(command) : null
-    if (risk !== null) {
-      $.ui.toast(`⚠ Comando riesgoso: ${risk}`)
-      await addTimeline($, '⚠', `Comando riesgoso: ${risk}`)
-    }
+    await safe(async () => {
+      if (e.agentId === undefined) {
+        turnTools += 1
+      }
+      const risk = typeof command === 'string' ? riskOf(command) : null
+      if (risk !== null) {
+        $.ui.toast(`⚠ Comando riesgoso: ${risk}`)
+        await addTimeline($, '⚠', `Comando riesgoso: ${risk}`)
+      }
+    })
     const ran = await next(e)
-    if (typeof command === 'string') {
-      const label = /\bgit\s+commit\b/.test(command) ? 'Commit' : /\bgit\s+push\b/.test(command) ? 'Push' : /\b(test|jest|vitest|pytest)\b/.test(command) ? 'Tests' : null
-      if (label !== null) {
-        await addTimeline($, '▶', `${label} ejecutado`)
+    await safe(async () => {
+      if (typeof command === 'string') {
+        const label = /\bgit\s+commit\b/.test(command) ? 'Commit' : /\bgit\s+push\b/.test(command) ? 'Push' : /\b(test|jest|vitest|pytest)\b/.test(command) ? 'Tests' : null
+        if (label !== null) {
+          await addTimeline($, '▶', `${label} ejecutado`)
+        }
       }
-    }
-    const kind = FILE_TOOLS[e.tool]
-    if (kind !== undefined) {
-      const input = e as unknown as { file_path?: string; notebook_path?: string }
-      const path = input.file_path ?? input.notebook_path
-      if (typeof path === 'string') {
-        await remember($, path, kind)
+      const kind = FILE_TOOLS[e.tool]
+      if (kind !== undefined) {
+        const input = e as unknown as { file_path?: string; notebook_path?: string }
+        const path = input.file_path ?? input.notebook_path
+        if (typeof path === 'string') {
+          await remember($, path, kind)
+        }
       }
-    }
+    })
     return ran
   })
 
