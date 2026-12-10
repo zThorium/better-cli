@@ -49,11 +49,31 @@ const FILE_TOOLS: Record<string, FileKind> = {
   Read: 'read',
 }
 
-const SECTIONS: { title: () => string; kinds: FileKind[] }[] = [
-  { title: () => t().attached, kinds: ['attached'] },
-  { title: () => t().changed, kinds: ['written', 'edited'] },
-  { title: () => t().read, kinds: ['read'] },
+const SECTIONS: { title: () => string; kinds: FileKind[]; color: string }[] = [
+  { title: () => t().attached, kinds: ['attached'], color: '#58a6ff' },
+  { title: () => t().changed, kinds: ['written', 'edited'], color: '#3fb950' },
+  { title: () => t().read, kinds: ['read'], color: '#8b949e' },
 ]
+
+const KIND_STYLE: Record<FileKind, { icon: string; color: string }> = {
+  attached: { icon: '◆', color: '#58a6ff' },
+  written: { icon: '✚', color: '#3fb950' },
+  edited: { icon: '✎', color: '#d29922' },
+  read: { icon: '◉', color: '#8b949e' },
+}
+
+const EXT_COLORS: Record<string, string> = {
+  ts: '#58a6ff', tsx: '#58a6ff', js: '#d29922', jsx: '#d29922', mjs: '#d29922', json: '#ff9b54', md: '#39c5cf', mdx: '#39c5cf',
+  py: '#3fb950', css: '#ff5fa2', scss: '#ff5fa2', html: '#f85149', sh: '#7ee787', yml: '#a371f7', yaml: '#a371f7',
+  go: '#39c5cf', rs: '#ff9b54', java: '#f85149', sql: '#d2a8ff', env: '#f85149', lock: '#6e7681', png: '#d2a8ff', svg: '#d2a8ff',
+}
+
+const splitPath = (path: string): { dir: string; base: string } => {
+  const cut = path.lastIndexOf('/')
+  return cut < 0 ? { dir: '', base: path } : { dir: path.slice(0, cut + 1), base: path.slice(cut + 1) }
+}
+
+const nameColor = (base: string): string => EXT_COLORS[base.split('.').pop()?.toLowerCase() ?? ''] ?? '#e6edf3'
 
 type RawPr = Omit<PullRequest, 'checks'> & { statusCheckRollup: RawChecks }
 
@@ -399,7 +419,7 @@ export const register: Register = on => {
       await $.ui.close({ id: PANE })
       return { text: t().filesClosed }
     }
-    const opened = await $.ui.open({ id: PANE, title: t().filesPaneTitle, columns: 42 })
+    const opened = await $.ui.open({ id: PANE, title: t().filesPaneTitle, columns: 42, closeOnEscape: true })
     return { text: opened.isPlaced ? t().filesOpened : t().noRoom }
   })
 
@@ -409,7 +429,7 @@ export const register: Register = on => {
       await $.ui.close({ id: TIMELINE_PANE })
       return { text: t().timelineClosed }
     }
-    const opened = await $.ui.open({ id: TIMELINE_PANE, title: t().timelineTitle, columns: 42 })
+    const opened = await $.ui.open({ id: TIMELINE_PANE, title: t().timelineTitle, columns: 42, closeOnEscape: true })
     return { text: opened.isPlaced ? t().timelineOpened : t().noRoom }
   })
 
@@ -441,7 +461,7 @@ export const register: Register = on => {
       await $.ui.close({ id: SESSIONS_PANE })
       return { text: t().sessionsClosed }
     }
-    const opened = await $.ui.open({ id: SESSIONS_PANE, title: t().sessionsPaneTitle, columns: 42 })
+    const opened = await $.ui.open({ id: SESSIONS_PANE, title: t().sessionsPaneTitle, columns: 42, closeOnEscape: true })
     return { text: opened.isPlaced ? t().sessionsOpened : t().noRoom }
   })
 
@@ -613,7 +633,11 @@ export const register: Register = on => {
     }
     return (
       <Box flexDirection="column">
-        <Text bold>{t().timelineTitle}</Text>
+        <Box flexDirection="row">
+          <Text bold>{t().timelineTitle}</Text>
+          <Text>{'  '}</Text>
+          <Button key="close" label="✕" onPress={() => $.ui.close({ id: TIMELINE_PANE })} />
+        </Box>
         {items.slice().reverse().map((item: TimelineItem, i: number) => (
           <Text key={i}>
             <Text dimColor>{`${item.at.padStart(5)} `}</Text>
@@ -636,7 +660,11 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column">
-        <Text bold>{t().sessionsTitle(rows.length)}</Text>
+        <Box flexDirection="row">
+          <Text bold>{t().sessionsTitle(rows.length)}</Text>
+          <Text>{'  '}</Text>
+          <Button key="close" label="✕" onPress={() => $.ui.close({ id: SESSIONS_PANE })} />
+        </Box>
         {rows.map(row => {
           const label = row.name === '' || row.name === row.id ? row.folder : row.name
           const isMine = row.id === myId
@@ -671,6 +699,11 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column">
+        <Box flexDirection="row">
+          <Text bold>{t().filesPaneTitle}</Text>
+          <Text>{'  '}</Text>
+          <Button key="close" label="✕" onPress={() => $.ui.close({ id: PANE })} />
+        </Box>
         {info !== null && (
           <Box flexDirection="column" marginBottom={1}>
             <Text bold>{t().environment}</Text>
@@ -710,17 +743,29 @@ export const register: Register = on => {
           }
           return (
             <Box key={section.kinds.join()} flexDirection="column" marginBottom={1}>
-              <Text bold>{section.title()}</Text>
-              {rows.map(one => (
-                <Button
-                  key={`${one.kind}:${one.path}`}
-                  label={`${tagOf(one.kind)} ${shorten(one.path, width)}`}
-                  onPress={() => {
-                    void $.ui.copy({ text: one.path, surface: e.surface })
-                    $.ui.toast(t().pathCopied)
-                  }}
-                />
-              ))}
+              <Text bold color={section.color}>{`▌ ${section.title()} (${rows.length})`}</Text>
+              {rows.map(one => {
+                const { dir, base } = splitPath(one.path)
+                const style = KIND_STYLE[one.kind]
+                return (
+                  <Box key={`${one.kind}:${one.path}`} flexDirection="column" marginTop={1}>
+                    <Box flexDirection="row">
+                      <Text color={style.color}>{`${style.icon} `}</Text>
+                      <Text color={nameColor(base)} bold={one.kind !== 'read'}>{shorten(base, width - 4)}</Text>
+                      <Text dimColor>{'  '}</Text>
+                      <Button
+                        key="copy"
+                        label="⧉"
+                        onPress={() => {
+                          void $.ui.copy({ text: one.path, surface: e.surface })
+                          $.ui.toast(t().pathCopied)
+                        }}
+                      />
+                    </Box>
+                    {dir !== '' && <Text color="#6e7681">{`  ${shorten(dir, width)}`}</Text>}
+                  </Box>
+                )
+              })}
             </Box>
           )
         })}
