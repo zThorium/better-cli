@@ -518,6 +518,11 @@ async function togglePane($: EngineInterface, name: string): Promise<PaneOutcome
     await $.ui.close({ id: target[0] })
     return 'closed'
   }
+  for (const other of await $.ui.panes()) {
+    if (other.id !== target[0] && (other.id === PANE || other.id === SESSIONS_PANE || other.id === TIMELINE_PANE)) {
+      await $.ui.close({ id: other.id })
+    }
+  }
   const opened = await $.ui.open({ id: target[0], title: target[1], columns: 42, closeOnEscape: true })
   return opened.isPlaced ? 'opened' : 'noroom'
 }
@@ -870,7 +875,16 @@ export const register: Register = on => {
     const width = Math.max(12, (e.props.bodyColumns ?? 30) - 8)
 
     if (rows.length === 0) {
-      return <Text dimColor>{t().noSessions}</Text>
+      return (
+        <Box flexDirection="column">
+          <Box flexDirection="row">
+            <Text bold>{t().sessionsTitle(0)}</Text>
+            <Text>{'  '}</Text>
+            <Button key="close" label="  ✕  " onPress={() => $.ui.close({ id: SESSIONS_PANE })} />
+          </Box>
+          <Text dimColor>{t().noSessions}</Text>
+        </Box>
+      )
     }
 
     return (
