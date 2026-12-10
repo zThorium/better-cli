@@ -15,6 +15,6 @@ export type TimelineItem = { at: string; icon: string; text: string }
 declare module 'claude-code' {
   interface PluginState {
     'better-cli': { files: Shaped<FileEntry[]>; repo: Shaped<RepoInfo | null>; sessions: Shaped<SessionRow[]>; live: Shaped<LiveTurn | null>; last: Shaped<LiveTurn | null>; timeline: Shaped<TimelineItem[]>; chips: Shaped<boolean>; tab: Shaped<PaneTab> }
-    'session-mascot': { mascot: { name: string; color: string } | null }
+    'session-mascot': { mascot: { name: string; color: string } | null; dock: { name: string; at: number } | null }
   }
 }

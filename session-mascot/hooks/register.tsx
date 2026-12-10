@@ -7,6 +7,7 @@ const mascotAtom = atom({ plugin: 'session-mascot', key: 'mascot' } as const, nu
 const phaseAtom = atom({ plugin: 'session-mascot', key: 'phase' } as const, 'idle')
 const frameAtom = atom({ plugin: 'session-mascot', key: 'frame' } as const, 0)
 const fromAtom = atom({ plugin: 'session-mascot', key: 'from' } as const, '')
+const dockAtom = atom({ plugin: 'session-mascot', key: 'dock' } as const, null)
 
 const PALETTE = ['#4f8cff', '#2ec4b6', '#b46bff', '#ff5fa2', '#f2c14e', '#6bd968', '#ff7a45', '#35c9e8']
 const SPARKS = ['·', '∙', '✦', '˚', '✧', '·']
@@ -267,6 +268,15 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('ui.message', async ($, e, next) => {
+    const data = e.data as { open?: string } | null
+    if (data !== null && typeof data === 'object' && typeof data.open === 'string') {
+      const at = await $.clock.now()
+      await update($, dockAtom, () => ({ name: data.open as string, at }))
+    }
+    return next(e)
+  })
+
   on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
     const mascot = await read($, mascotAtom)
     if (mascot === null || e.props.maxColumns < 14) {
@@ -275,7 +285,7 @@ export const register: Register = on => {
     const phase = await read($, phaseAtom)
     const frame = await read($, frameAtom)
     const from = await read($, fromAtom)
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Client } = $.ui.resolve(e)
     const c = mascot.color
     const spark = (offset: number) => (phase === 'thinking' ? SPARKS[(frame + offset) % SPARKS.length] : ' ')
     const isBlink = phase === 'thinking' && frame % 4 === 3
@@ -304,6 +314,9 @@ export const register: Register = on => {
             <Text color="#ffd866" bold>{extra(i).padEnd(4)}</Text>
           </Text>
         ))}
+        <Box marginLeft={2}>
+          <Client key="dock" module="./dock.tsx" props={{ color: c }} />
+        </Box>
         {phase === 'pinged' && from !== '' ? <Text color={c} dimColor>{`← ${from}`}</Text> : null}
       </Box>
     )

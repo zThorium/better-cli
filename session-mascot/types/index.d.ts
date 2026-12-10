@@ -3,6 +3,6 @@ export type Phase = 'idle' | 'thinking' | 'pinged' | 'sending' | 'mail' | 'waiti
 
 declare module 'claude-code' {
   interface PluginState {
-    'session-mascot': { mascot: Mascot | null; phase: Phase; frame: number; from: string }
+    'session-mascot': { mascot: Mascot | null; phase: Phase; frame: number; from: string; dock: { name: string; at: number } | null }
   }
 }

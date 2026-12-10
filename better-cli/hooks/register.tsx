@@ -408,6 +408,21 @@ async function remember($: EngineInterface, path: string, kind: FileKind) {
 
 const shorten = (path: string, width: number): string => (path.length <= width ? path : `…${path.slice(path.length - width + 1)}`)
 
+let dockPoll: { cancel: () => void } | undefined
+let dockSeen = 0
+
+async function pollDock($: EngineInterface) {
+  const request = (await $.state.get({ plugin: 'session-mascot', key: 'dock' } as const)).value as { name: string; at: number } | null | undefined
+  if (request === null || request === undefined || request.at <= dockSeen) {
+    return
+  }
+  dockSeen = request.at
+  const problem = await togglePane($, request.name)
+  if (problem !== '') {
+    $.ui.toast(problem)
+  }
+}
+
 async function togglePane($: EngineInterface, name: string): Promise<string> {
   if (name === 'files') {
     void refreshRepo($)
@@ -465,39 +480,20 @@ export const register: Register = on => {
     refresher = $.clock.every(60000, () => {
       void refreshRepo($)
     })
+    dockPoll?.cancel()
+    dockPoll = $.clock.every(700, () => {
+      void pollDock($)
+    })
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
     refresher?.cancel()
+    dockPoll?.cancel()
     beat?.cancel()
     turnTimer?.cancel()
     await unpublishSelf($)
     return next(e)
-  })
-
-  on('ui.message', async ($, e, next) => {
-    const data = e.data as { open?: string } | null
-    if (data !== null && typeof data === 'object' && typeof data.open === 'string') {
-      const problem = await togglePane($, data.open)
-      if (problem !== '') {
-        $.ui.toast(problem)
-      }
-    }
-    return next(e)
-  })
-
-  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
-    if (e.props.maxColumns < 12) {
-      return next(e)
-    }
-    const { Box, Client } = $.ui.resolve(e)
-    const mascot = (await $.state.get({ plugin: 'session-mascot', key: 'mascot' } as const)).value as { color?: string } | null | undefined
-    return (
-      <Box>
-        <Client key="dock" module="./dock.tsx" props={{ color: mascot?.color ?? '#8b949e' }} />
-      </Box>
-    )
   })
 
   on('command.run', { command: 'files' }, async $ => {
