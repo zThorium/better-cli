@@ -19,6 +19,7 @@ const last = atom({ plugin: 'better-cli', key: 'last' } as const, null, { shape:
 const timeline = atom({ plugin: 'better-cli', key: 'timeline' } as const, [], { shape: 'timeline-1' })
 const chips = atom({ plugin: 'better-cli', key: 'chips' } as const, true, { shape: 'chips-1' })
 const repo = atom({ plugin: 'better-cli', key: 'repo' } as const, null, { shape: 'repo-3' })
+const armed = atom({ plugin: 'better-cli', key: 'armed' } as const, false, { shape: 'armed-1' })
 const tab = atom({ plugin: 'better-cli', key: 'tab' } as const, 'files', { shape: 'tab-1' })
 
 type NotifySettings = { isEnabled: boolean; minSeconds: number; isOnlyBlurred: boolean }
@@ -83,6 +84,12 @@ let lang: Lang = 'en'
 
 const TEXT = {
   en: {
+    createPr: 'Create PR',
+    confirmPr: 'Click again to create the PR',
+    prCreated: 'PR created',
+    prFailed: 'Could not create the PR (is the branch pushed and gh signed in?)',
+    filesChanged: (n: number) => `${n} files changed`,
+    prStates: { OPEN: 'Open', MERGED: 'Merged', CLOSED: 'Closed', DRAFT: 'Draft' } as Record<string, string>,
     tabFiles: 'Files',
     tabChanges: 'Changes',
     tabChecks: 'Checks',
@@ -153,6 +160,12 @@ const TEXT = {
     sessionsPaneTitle: 'Sessions',
   },
   es: {
+    createPr: 'Crear PR',
+    confirmPr: 'Haz clic otra vez para crear el PR',
+    prCreated: 'PR creado',
+    prFailed: 'No se pudo crear el PR (¿la rama está subida y gh con sesión?)',
+    filesChanged: (n: number) => `${n} archivos cambiados`,
+    prStates: { OPEN: 'Abierto', MERGED: 'Mergeado', CLOSED: 'Cerrado', DRAFT: 'Borrador' } as Record<string, string>,
     tabFiles: 'Archivos',
     tabChanges: 'Cambios',
     tabChecks: 'Checks',
@@ -410,6 +423,16 @@ const shorten = (path: string, width: number): string => (path.length <= width ?
 
 let dockPoll: { cancel: () => void } | undefined
 let dockSeen = 0
+
+async function createPullRequest($: EngineInterface, branch: string) {
+  const made = await $.process.run(['gh', 'pr', 'create', '--fill', '--head', branch]).catch(() => null)
+  if (made === null || made.exitCode !== 0) {
+    $.ui.toast(t().prFailed)
+    return
+  }
+  $.ui.toast(`${t().prCreated}: ${made.stdout.trim().split('\n').pop() ?? ''}`)
+  await refreshRepo($, true)
+}
 
 async function pollDock($: EngineInterface) {
   const request = (await $.state.get({ plugin: 'session-mascot', key: 'dock' } as const)).value as { name: string; at: number } | null | undefined
@@ -815,14 +838,47 @@ export const register: Register = on => {
     const list = await read($, files)
     const info = await read($, repo)
     const current = await read($, tab)
+    const isArmed = await read($, armed)
     const width = Math.max(12, (e.props.bodyColumns ?? 30) - 10)
     const lastPr = info?.prs.find(one => one.state === 'OPEN') ?? info?.prs[0]
     const branchColor = lastPr === undefined ? GRAY : prStatus(lastPr).color
 
     return (
       <Box flexDirection="column">
-        <Box flexDirection="row">
-          <Text bold>{t().filesPaneTitle}</Text>
+        <Box flexDirection="row" marginBottom={1}>
+          {lastPr !== undefined ? (
+            <Box flexDirection="row">
+              <Text color={prStatus(lastPr).color} bold>{`${prStatus(lastPr).icon} #${lastPr.number} ${t().prStates[lastPr.isDraft && lastPr.state === 'OPEN' ? 'DRAFT' : lastPr.state] ?? lastPr.state}`}</Text>
+              <Text>{'  '}</Text>
+              <Button
+                key="prurl"
+                label="⧉"
+                onPress={() => {
+                  void $.ui.copy({ text: lastPr.url, surface: e.surface })
+                  $.ui.toast(t().prCopied)
+                }}
+              />
+            </Box>
+          ) : info !== null && info.hasGh && !['main', 'master', 'develop', 'HEAD'].includes(info.branch) ? (
+            <Button
+              key="createpr"
+              label={isArmed ? t().confirmPr : `⎇ ${t().createPr}`}
+              variant={isArmed ? 'primary' : 'secondary'}
+              onPress={async () => {
+                if (isArmed) {
+                  await update($, armed, () => false)
+                  await createPullRequest($, info.branch)
+                } else {
+                  await update($, armed, () => true)
+                  $.clock.after(5000, () => {
+                    void update($, armed, () => false)
+                  })
+                }
+              }}
+            />
+          ) : (
+            <Text dimColor>{info === null ? '' : `⎇ ${info.branch}`}</Text>
+          )}
           <Text>{'  '}</Text>
           <Button key="close" label="✕" onPress={() => $.ui.close({ id: PANE })} />
         </Box>
@@ -910,39 +966,37 @@ export const register: Register = on => {
             ) : (
               <Box flexDirection="column">
                 <Text>
+                  <Text bold>{t().filesChanged(info.changes.length)}</Text>
+                  <Text>{'  '}</Text>
                   <Text color={PR_COLORS.OPEN}>{`+${info.added}`}</Text>
                   {' '}
                   <Text color={PR_COLORS.CLOSED}>{`−${info.removed}`}</Text>
-                  <Text dimColor>{`  ${info.changes.length} files`}</Text>
                 </Text>
                 {info.changes.map(change => {
                   const { dir, base } = splitPath(change.path)
+                  const stats = change.isNew ? '' : `+${change.added}${change.removed > 0 ? ` −${change.removed}` : ''}`
+                  const room = Math.max(8, width + 4 - stats.length - 4)
+                  const shownBase = shorten(base, room)
+                  const shownDir = shorten(dir, Math.max(0, room - shownBase.length))
+                  const gap = Math.max(1, room - shownBase.length - shownDir.length + 1)
+                  const isAdded = change.isNew || change.removed === 0
                   return (
-                    <Box key={change.path} flexDirection="column" marginTop={1}>
-                      <Box flexDirection="row">
-                        <Text color={nameColor(base)} bold>{shorten(base, width - 12)}</Text>
-                        <Text>{'  '}</Text>
-                        {change.isNew ? (
-                          <Text color={PR_COLORS.OPEN}>{t().newFile}</Text>
-                        ) : (
-                          <Text>
-                            <Text color={PR_COLORS.OPEN}>{`+${change.added}`}</Text>
-                            {' '}
-                            <Text color={PR_COLORS.CLOSED}>{`−${change.removed}`}</Text>
-                          </Text>
-                        )}
-                        <Text>{'  '}</Text>
-                        <Button
-                          key="copy"
-                          label="⧉"
-                          onPress={() => {
-                            void $.ui.copy({ text: change.path, surface: e.surface })
-                            $.ui.toast(t().pathCopied)
-                          }}
-                        />
-                      </Box>
-                      {dir !== '' && <Text color="#6e7681">{`  ${shorten(dir, width)}`}</Text>}
-                    </Box>
+                    <Button
+                      key={change.path}
+                      onPress={() => {
+                        void $.ui.copy({ text: change.path, surface: e.surface })
+                        $.ui.toast(t().pathCopied)
+                      }}
+                    >
+                      <Text>
+                        <Text color="#6e7681">{shownDir}</Text>
+                        <Text color={nameColor(base)} bold>{shownBase}</Text>
+                        <Text>{' '.repeat(gap)}</Text>
+                        <Text color={PR_COLORS.OPEN}>{change.isNew ? t().newFile : `+${change.added}`}</Text>
+                        {!change.isNew && change.removed > 0 && <Text color={PR_COLORS.CLOSED}>{` −${change.removed}`}</Text>}
+                        <Text color={isAdded ? PR_COLORS.OPEN : '#d29922'}>{' ▣'}</Text>
+                      </Text>
+                    </Button>
                   )
                 })}
               </Box>
