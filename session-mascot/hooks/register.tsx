@@ -233,6 +233,15 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('session.state', async ($, e, next) => {
+    if (e.status === 'waiting') {
+      await setPhase($, 'waiting')
+    } else if (current === 'waiting') {
+      await setPhase($, e.status === 'busy' ? 'thinking' : 'idle')
+    }
+    return next(e)
+  })
+
   on('turn.complete', async ($, e, next) => {
     if (current === 'pinged' || current === 'mail') {
       base = 'idle'
@@ -270,11 +279,11 @@ export const register: Register = on => {
     const c = mascot.color
     const spark = (offset: number) => (phase === 'thinking' ? SPARKS[(frame + offset) % SPARKS.length] : ' ')
     const isBlink = phase === 'thinking' && frame % 4 === 3
-    const isWave = (phase === 'pinged' && frame % 2 === 0) || (phase === 'sending' && frame < 2) || (phase === 'mail' && frame >= 4)
+    const isWave = (phase === 'pinged' && frame % 2 === 0) || (phase === 'sending' && frame < 2) || (phase === 'mail' && frame >= 4) || phase === 'waiting'
     const head = isBlink ? '▐▀███▀▌' : isWave ? '▟▛███▜▙' : '▐▛███▜▌'
     const body = '▝▜█████▛▘'
     const legs = phase === 'idle' || frame % 2 === 0 ? '▘▘ ▝▝' : '▝▝ ▘▘'
-    const alert = phase === 'pinged' && frame % 2 === 0 ? '!' : ' '
+    const alert = phase === 'pinged' && frame % 2 === 0 ? '!' : phase === 'waiting' && frame % 2 === 0 ? '?' : ' '
     const envelopeRow = Math.min(Math.floor(frame / 2), 2)
     const extra = (row: number): string => {
       if (phase === 'sending' && row === 0 && frame >= 1 && frame <= 4) {

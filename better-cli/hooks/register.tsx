@@ -13,7 +13,7 @@ const SESSION_BEAT_MS = 10000
 const MAX_FILES = 100
 const files = atom({ plugin: 'better-cli', key: 'files' } as const, [], { shape: 'files-1' })
 
-const sessions = atom({ plugin: 'better-cli', key: 'sessions' } as const, [], { shape: 'sessions-2' })
+const sessions = atom({ plugin: 'better-cli', key: 'sessions' } as const, [], { shape: 'sessions-3' })
 const live = atom({ plugin: 'better-cli', key: 'live' } as const, null, { shape: 'live-1' })
 const last = atom({ plugin: 'better-cli', key: 'last' } as const, null, { shape: 'last-1' })
 const timeline = atom({ plugin: 'better-cli', key: 'timeline' } as const, [], { shape: 'timeline-1' })
@@ -128,6 +128,9 @@ const TEXT = {
     noRoom: 'No room for the pane: the terminal needs at least 110 columns.',
     helpText: 'better-cli commands: /files (files, changes, checks) · /sessions (every open terminal) · /timeline · /notify · /chips · /bc-lang · /mascot-color · /mascot-card · /rename <name> gives this session its color',
     welcomeTip: 'better-cli: /rename <name> gives this session a color · /better-cli lists every command',
+    waitingLabel: (what: string) => `⏸ waiting: ${what}`,
+    waitingKinds: { 'permission prompt': 'permission', 'input needed': 'your input', 'dialog open': 'a dialog', 'goal proposal': 'a goal', 'sandbox request': 'sandbox', 'worker request': 'a worker' } as Record<string, string>,
+    waitingNotify: (what: string, f: string) => `Claude is waiting for ${what} · ${f}`,
     chipsUsage: 'Usage: /chips [on|off]',
     chipsState: (on: boolean) => `Tool chips ${on ? 'on' : 'off'}.`,
     notifyUsage: 'Usage: /notify [on|off|seconds|blurred|always]',
@@ -195,6 +198,9 @@ const TEXT = {
     noRoom: 'No hay espacio para el panel: la terminal necesita al menos 110 columnas.',
     helpText: 'Comandos de better-cli: /files (archivos, cambios, checks) · /sessions (todas las terminales) · /timeline · /notify · /chips · /bc-lang · /mascot-color · /mascot-card · /rename <nombre> le da su color a esta sesión',
     welcomeTip: 'better-cli: /rename <nombre> le da un color a esta sesión · /better-cli lista todos los comandos',
+    waitingLabel: (what: string) => `⏸ esperando: ${what}`,
+    waitingKinds: { 'permission prompt': 'permiso', 'input needed': 'tu respuesta', 'dialog open': 'un diálogo', 'goal proposal': 'una meta', 'sandbox request': 'sandbox', 'worker request': 'un worker' } as Record<string, string>,
+    waitingNotify: (what: string, f: string) => `Claude espera ${what} · ${f}`,
     chipsUsage: 'Uso: /chips [on|off]',
     chipsState: (on: boolean) => `Chips de herramientas ${on ? 'activados' : 'desactivados'}.`,
     notifyUsage: 'Uso: /notify [on|off|segundos|blurred|always]',
@@ -284,6 +290,8 @@ async function refreshRepoUnsafe($: EngineInterface, force: boolean) {
 }
 
 let isBusy = false
+let engineStatus: 'busy' | 'waiting' | 'idle' = 'idle'
+let waitingFor = ''
 let turnStartedAt = 0
 let turnTools = 0
 let costBase = 0
@@ -374,7 +382,7 @@ async function publishSelf($: EngineInterface) {
     }
     const pr = info?.prs.find(one => one.state === 'OPEN') ?? info?.prs[0]
     const prInfo = pr === undefined ? null : { number: pr.number, icon: prStatus(pr).icon, color: prStatus(pr).color, kind: prStatus(pr).kind }
-    rows[id] = { id, name: mascot?.name ?? '', color: mascot?.color ?? '#8b949e', branch: info?.branch ?? '', folder, status: isBusy ? 'busy' : 'idle', at: now, added: info?.added ?? 0, removed: info?.removed ?? 0, pr: prInfo }
+    rows[id] = { id, name: mascot?.name ?? '', color: mascot?.color ?? '#8b949e', branch: info?.branch ?? '', folder, status: engineStatus === 'waiting' ? 'waiting' : isBusy ? 'busy' : 'idle', waitingFor, at: now, added: info?.added ?? 0, removed: info?.removed ?? 0, pr: prInfo }
     const written = await $.store.set('sessions', rows, { ifVersion: held.version })
     if (written.isSet) {
       await update($, sessions, () => Object.values(rows).sort((a, b) => `${a.folder}${a.id}`.localeCompare(`${b.folder}${b.id}`)))
@@ -480,6 +488,23 @@ export const register: Register = on => {
     await update($, chips, () => isOn)
     await $.store.set('chips', isOn)
     return { text: t().chipsState(isOn) }
+  })
+
+  on('session.state', async ($, e, next) => {
+    await safe(async () => {
+      engineStatus = e.status
+      waitingFor = e.waitingFor ?? ''
+      void publishSelf($)
+      if (e.status === 'waiting') {
+        const what = t().waitingKinds[waitingFor] ?? waitingFor
+        await addTimeline($, '⏸', t().waitingLabel(what))
+        if (await shouldNotify($, await loadNotify($))) {
+          const folder = (await $.session.cwd()).split('/').pop() ?? ''
+          void $.ui.notify(t().waitingNotify(what, folder), { title: 'Claude Code' })
+        }
+      }
+    })
+    return next(e)
   })
 
   on('command.run', { command: 'better-cli' }, async () => ({ text: t().helpText }))
@@ -612,7 +637,9 @@ export const register: Register = on => {
     const running = await read($, live)
     const finished = await read($, last)
     const parts: string[] = []
-    if (running !== null) {
+    if (engineStatus === 'waiting') {
+      parts.push(`${sgr('#ff9b54')}${t().waitingLabel(t().waitingKinds[waitingFor] ?? waitingFor)}\x1b[0m`)
+    } else if (running !== null) {
       const cells = 6
       const at = running.seconds % (cells + 2)
       const bar = Array.from({ length: cells }, (_, i) => (i >= at - 2 && i < at ? '▰' : '▱')).join('')
@@ -701,7 +728,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Box flexDirection="row">
-          <Text bold>{t().sessionsTitle(rows.length)}</Text>
+          <Text bold>{`${t().sessionsTitle(rows.length)}${rows.some(row => row.status === 'waiting') ? ` · ⏸ ${rows.filter(row => row.status === 'waiting').length}` : ''}`}</Text>
           <Text>{'  '}</Text>
           <Button key="close" label="✕" onPress={() => $.ui.close({ id: SESSIONS_PANE })} />
         </Box>
@@ -723,7 +750,7 @@ export const register: Register = on => {
                       }}
                     />
                   </Box>
-                  <Text color={row.status === 'busy' ? YELLOW : GRAY}>{`    ${row.status === 'busy' ? t().thinking : t().idle}`}</Text>
+                  <Text color={row.status === 'waiting' ? '#ff9b54' : row.status === 'busy' ? YELLOW : GRAY} bold={row.status === 'waiting'}>{`    ${row.status === 'waiting' ? t().waitingLabel(t().waitingKinds[row.waitingFor] ?? row.waitingFor) : row.status === 'busy' ? t().thinking : t().idle}`}</Text>
                   <Box flexDirection="row">
                     <Text color={row.pr?.color ?? GRAY}>{`    ⎇ ${shorten(row.branch || '—', width - 8)}`}</Text>
                     {row.pr !== null && <Text color={row.pr.color}>{` ${row.pr.icon} #${row.pr.number}`}</Text>}
