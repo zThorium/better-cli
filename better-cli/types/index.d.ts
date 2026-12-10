@@ -6,7 +6,8 @@ export type ChangeItem = { path: string; added: number; removed: number; isNew: 
 export type RepoInfo = { folder: string; branch: string; added: number; removed: number; prs: PullRequest[]; hasGh: boolean; changes: ChangeItem[]; checks: CheckItem[] }
 export type PaneTab = 'files' | 'changes' | 'checks'
 
-export type SessionRow = { id: string; name: string; color: string; branch: string; folder: string; status: 'busy' | 'idle'; at: number }
+export type SessionPr = { number: number; icon: string; color: string; kind: string }
+export type SessionRow = { id: string; name: string; color: string; branch: string; folder: string; status: 'busy' | 'idle'; at: number; added: number; removed: number; pr: SessionPr | null }
 
 export type LiveTurn = { seconds: number; tools: number; cost: number }
 export type TimelineItem = { at: string; icon: string; text: string }

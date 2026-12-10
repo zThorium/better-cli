@@ -13,7 +13,7 @@ const SESSION_BEAT_MS = 10000
 const MAX_FILES = 100
 const files = atom({ plugin: 'better-cli', key: 'files' } as const, [], { shape: 'files-1' })
 
-const sessions = atom({ plugin: 'better-cli', key: 'sessions' } as const, [], { shape: 'sessions-1' })
+const sessions = atom({ plugin: 'better-cli', key: 'sessions' } as const, [], { shape: 'sessions-2' })
 const live = atom({ plugin: 'better-cli', key: 'live' } as const, null, { shape: 'live-1' })
 const last = atom({ plugin: 'better-cli', key: 'last' } as const, null, { shape: 'last-1' })
 const timeline = atom({ plugin: 'better-cli', key: 'timeline' } as const, [], { shape: 'timeline-1' })
@@ -126,6 +126,8 @@ const TEXT = {
     sessionsOpened: 'Sessions pane opened.',
     sessionsClosed: 'Sessions pane closed.',
     noRoom: 'No room for the pane: the terminal needs at least 110 columns.',
+    helpText: 'better-cli commands: /files (files, changes, checks) · /sessions (every open terminal) · /timeline · /notify · /chips · /bc-lang · /mascot-color · /mascot-card · /rename <name> gives this session its color',
+    welcomeTip: 'better-cli: /rename <name> gives this session a color · /better-cli lists every command',
     chipsUsage: 'Usage: /chips [on|off]',
     chipsState: (on: boolean) => `Tool chips ${on ? 'on' : 'off'}.`,
     notifyUsage: 'Usage: /notify [on|off|seconds|blurred|always]',
@@ -191,6 +193,8 @@ const TEXT = {
     sessionsOpened: 'Panel de sesiones abierto.',
     sessionsClosed: 'Panel de sesiones cerrado.',
     noRoom: 'No hay espacio para el panel: la terminal necesita al menos 110 columnas.',
+    helpText: 'Comandos de better-cli: /files (archivos, cambios, checks) · /sessions (todas las terminales) · /timeline · /notify · /chips · /bc-lang · /mascot-color · /mascot-card · /rename <nombre> le da su color a esta sesión',
+    welcomeTip: 'better-cli: /rename <nombre> le da un color a esta sesión · /better-cli lista todos los comandos',
     chipsUsage: 'Uso: /chips [on|off]',
     chipsState: (on: boolean) => `Chips de herramientas ${on ? 'activados' : 'desactivados'}.`,
     notifyUsage: 'Uso: /notify [on|off|segundos|blurred|always]',
@@ -368,7 +372,9 @@ async function publishSelf($: EngineInterface) {
         delete rows[key]
       }
     }
-    rows[id] = { id, name: mascot?.name ?? '', color: mascot?.color ?? '#8b949e', branch: info?.branch ?? '', folder, status: isBusy ? 'busy' : 'idle', at: now }
+    const pr = info?.prs.find(one => one.state === 'OPEN') ?? info?.prs[0]
+    const prInfo = pr === undefined ? null : { number: pr.number, icon: prStatus(pr).icon, color: prStatus(pr).color, kind: prStatus(pr).kind }
+    rows[id] = { id, name: mascot?.name ?? '', color: mascot?.color ?? '#8b949e', branch: info?.branch ?? '', folder, status: isBusy ? 'busy' : 'idle', at: now, added: info?.added ?? 0, removed: info?.removed ?? 0, pr: prInfo }
     const written = await $.store.set('sessions', rows, { ifVersion: held.version })
     if (written.isSet) {
       await update($, sessions, () => Object.values(rows).sort((a, b) => `${a.folder}${a.id}`.localeCompare(`${b.folder}${b.id}`)))
@@ -406,10 +412,15 @@ export const register: Register = on => {
       argumentHint: '[on|off|segundos|blurred|always]',
     })
     await $.command.register({ name: 'files', description: 'Show or hide the side pane with attached and generated files' })
+    await $.command.register({ name: 'better-cli', description: 'List every better-cli command' })
     await $.command.register({ name: 'bc-lang', description: 'Interface language: en or es', argumentHint: '[en|es]' })
     const savedLang = await $.store.get('lang')
     const envLang = (await $.env.get('LANG')) ?? ''
     lang = savedLang === 'es' || savedLang === 'en' ? savedLang : envLang.startsWith('es') ? 'es' : 'en'
+    if ((await $.store.get('welcomed')) !== true) {
+      await $.store.set('welcomed', true)
+      $.ui.toast(t().welcomeTip)
+    }
     await $.command.register({ name: 'sessions', description: 'Show or hide the pane with every open session' })
     sessionStartedAt = await $.clock.now()
     await $.command.register({ name: 'timeline', description: 'Show or hide the session timeline pane' })
@@ -470,6 +481,8 @@ export const register: Register = on => {
     await $.store.set('chips', isOn)
     return { text: t().chipsState(isOn) }
   })
+
+  on('command.run', { command: 'better-cli' }, async () => ({ text: t().helpText }))
 
   on('command.run', { command: 'bc-lang' }, async ($, e) => {
     const arg = e.args.trim().toLowerCase()
@@ -692,26 +705,42 @@ export const register: Register = on => {
           <Text>{'  '}</Text>
           <Button key="close" label="✕" onPress={() => $.ui.close({ id: SESSIONS_PANE })} />
         </Box>
-        {rows.map(row => {
-          const label = row.name === '' || row.name === row.id ? row.folder : row.name
-          const isMine = row.id === myId
-          return (
-            <Box key={row.id} flexDirection="column" marginTop={1}>
-              <Box flexDirection="row">
-                <Text color={row.color}>{isMine ? '▸ ● ' : '  ● '}</Text>
-                <Button
-                  label={shorten(label, width)}
-                  onPress={() => {
-                    void $.ui.copy({ text: `claude --resume ${row.id}`, surface: e.surface })
-                    $.ui.toast(t().resumeCopied)
-                  }}
-                />
-              </Box>
-              <Text color={row.status === 'busy' ? YELLOW : GRAY}>{`    ${row.status === 'busy' ? t().thinking : t().idle}`}</Text>
-              <Text dimColor>{`    ${shorten(`⎇ ${row.branch || '—'} · ${row.folder}`, width)}`}</Text>
-            </Box>
-          )
-        })}
+        {[...new Set(rows.map(row => row.folder))].map(folder => (
+          <Box key={folder} flexDirection="column" marginTop={1}>
+            <Text bold color="#8b949e">{`▌ ${shorten(folder, width)}`}</Text>
+            {rows.filter(row => row.folder === folder).map(row => {
+              const label = row.name === '' || row.name === row.id ? row.folder : row.name
+              const isMine = row.id === myId
+              return (
+                <Box key={row.id} flexDirection="column" marginTop={1}>
+                  <Box flexDirection="row">
+                    <Text color={row.color}>{isMine ? '▸ ● ' : '  ● '}</Text>
+                    <Button
+                      label={shorten(label, width)}
+                      onPress={() => {
+                        void $.ui.copy({ text: `claude --resume ${row.id}`, surface: e.surface })
+                        $.ui.toast(t().resumeCopied)
+                      }}
+                    />
+                  </Box>
+                  <Text color={row.status === 'busy' ? YELLOW : GRAY}>{`    ${row.status === 'busy' ? t().thinking : t().idle}`}</Text>
+                  <Box flexDirection="row">
+                    <Text color={row.pr?.color ?? GRAY}>{`    ⎇ ${shorten(row.branch || '—', width - 8)}`}</Text>
+                    {row.pr !== null && <Text color={row.pr.color}>{` ${row.pr.icon} #${row.pr.number}`}</Text>}
+                  </Box>
+                  {(row.added > 0 || row.removed > 0) && (
+                    <Text>
+                      {'    '}
+                      <Text color={PR_COLORS.OPEN}>{`+${row.added}`}</Text>
+                      {' '}
+                      <Text color={PR_COLORS.CLOSED}>{`−${row.removed}`}</Text>
+                    </Text>
+                  )}
+                </Box>
+              )
+            })}
+          </Box>
+        ))}
       </Box>
     )
   })
