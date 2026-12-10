@@ -1,6 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
+import { GRAY, PR_COLORS, YELLOW, checksOf, prStatus, riskOf, sgr } from './logic'
+import type { RawChecks } from './logic'
 import type { FileEntry, FileKind, PullRequest, RepoInfo, SessionRow, TimelineItem } from '../types'
 
 const PANE = 'files'
@@ -47,52 +49,139 @@ const FILE_TOOLS: Record<string, FileKind> = {
   Read: 'read',
 }
 
-const SECTIONS: { title: string; kinds: FileKind[] }[] = [
-  { title: 'Adjuntos por ti', kinds: ['attached'] },
-  { title: 'Creados o editados por Claude', kinds: ['written', 'edited'] },
-  { title: 'Leídos por Claude', kinds: ['read'] },
+const SECTIONS: { title: () => string; kinds: FileKind[] }[] = [
+  { title: () => t().attached, kinds: ['attached'] },
+  { title: () => t().changed, kinds: ['written', 'edited'] },
+  { title: () => t().read, kinds: ['read'] },
 ]
 
-const PR_COLORS = { OPEN: '#3fb950', MERGED: '#a371f7', CLOSED: '#f85149', DRAFT: '#8b949e' }
-const GRAY = '#8b949e'
+type RawPr = Omit<PullRequest, 'checks'> & { statusCheckRollup: RawChecks }
 
-const YELLOW = '#d29922'
+type Lang = 'en' | 'es'
+let lang: Lang = 'en'
 
-type RawPr = Omit<PullRequest, 'checks'> & { statusCheckRollup: { conclusion?: string; status?: string; state?: string }[] | null }
-
-const FAILED = ['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'ERROR']
-
-const checksOf = (rollup: RawPr['statusCheckRollup']): PullRequest['checks'] => {
-  if (rollup === null || rollup.length === 0) {
-    return 'none'
-  }
-  if (rollup.some(c => FAILED.includes(c.conclusion ?? '') || FAILED.includes(c.state ?? ''))) {
-    return 'fail'
-  }
-  if (rollup.some(c => (c.status !== undefined && c.status !== 'COMPLETED') || c.state === 'PENDING')) {
-    return 'pending'
-  }
-  return 'pass'
+const TEXT = {
+  en: {
+    attached: 'Attached by you',
+    changed: 'Created or edited by Claude',
+    read: 'Read by Claude',
+    tagAttached: 'att',
+    tagRead: 'read',
+    tagWritten: 'new',
+    tagEdited: 'edited',
+    merged: 'merged',
+    closed: 'closed',
+    draft: 'draft',
+    conflicts: 'conflicts',
+    ciFail: 'CI failing',
+    ciRunning: 'CI running',
+    ready: 'ready to merge',
+    open: 'open',
+    environment: 'Environment',
+    changes: 'Changes',
+    noPrs: 'No PRs: gh does not answer.',
+    refresh: '↻ Refresh',
+    noFiles: 'No files in this session yet.',
+    timelineTitle: 'Timeline',
+    noEvents: 'No events in this session yet.',
+    sessionsTitle: (n: number) => `Open sessions (${n})`,
+    noSessions: 'No active sessions.',
+    thinking: '◐ thinking',
+    idle: '○ idle',
+    resumeCopied: 'Resume command copied',
+    prCopied: 'PR URL copied',
+    pathCopied: 'Path copied',
+    filesOpened: 'Files pane opened.',
+    filesClosed: 'Files pane closed.',
+    timelineOpened: 'Timeline opened.',
+    timelineClosed: 'Timeline closed.',
+    sessionsOpened: 'Sessions pane opened.',
+    sessionsClosed: 'Sessions pane closed.',
+    noRoom: 'No room for the pane: the terminal needs at least 110 columns.',
+    chipsUsage: 'Usage: /chips [on|off]',
+    chipsState: (on: boolean) => `Tool chips ${on ? 'on' : 'off'}.`,
+    notifyUsage: 'Usage: /notify [on|off|seconds|blurred|always]',
+    notifyState: (on: boolean, min: number, blurred: boolean) => `Notifications ${on ? 'on' : 'off'}: turns longer than ${min}s, ${blurred ? 'only when the terminal is in the background' : 'always'}.`,
+    turnFailed: (d: string, f: string) => `Turn failed (${d}) · ${f}`,
+    turnDone: (d: string, f: string) => `Turn finished in ${d} · ${f}`,
+    peerWrote: (f: string) => `Another session wrote to you · ${f}`,
+    promptSent: 'Prompt sent',
+    risky: (r: string) => `Risky command: ${r}`,
+    ran: (what: string) => `${what} ran`,
+    commit: 'Commit',
+    push: 'Push',
+    tests: 'Tests',
+    created: 'Created',
+    edited: 'Edited',
+    turnSummary: (d: string, tools: number, cost: string) => `Turn ${d} · ${tools} tools · $${cost}`,
+    langSet: (l: string) => `Language set to ${l}.`,
+    langUsage: 'Usage: /bc-lang [en|es]',
+    filesPaneTitle: 'Files',
+    sessionsPaneTitle: 'Sessions',
+  },
+  es: {
+    attached: 'Adjuntos por ti',
+    changed: 'Creados o editados por Claude',
+    read: 'Leídos por Claude',
+    tagAttached: 'adj',
+    tagRead: 'leído',
+    tagWritten: 'nuevo',
+    tagEdited: 'editado',
+    merged: 'mergeada',
+    closed: 'cerrada',
+    draft: 'borrador',
+    conflicts: 'conflictos',
+    ciFail: 'CI falla',
+    ciRunning: 'CI corriendo',
+    ready: 'lista para merge',
+    open: 'abierta',
+    environment: 'Entorno',
+    changes: 'Cambios',
+    noPrs: 'Sin PRs: gh no responde.',
+    refresh: '↻ Actualizar',
+    noFiles: 'Aún no hay archivos en esta sesión.',
+    timelineTitle: 'Línea de tiempo',
+    noEvents: 'Aún no hay hitos en esta sesión.',
+    sessionsTitle: (n: number) => `Sesiones abiertas (${n})`,
+    noSessions: 'Sin sesiones activas.',
+    thinking: '◐ pensando',
+    idle: '○ libre',
+    resumeCopied: 'Comando de resume copiado',
+    prCopied: 'URL del PR copiada',
+    pathCopied: 'Ruta copiada',
+    filesOpened: 'Panel de archivos abierto.',
+    filesClosed: 'Panel de archivos cerrado.',
+    timelineOpened: 'Línea de tiempo abierta.',
+    timelineClosed: 'Línea de tiempo cerrada.',
+    sessionsOpened: 'Panel de sesiones abierto.',
+    sessionsClosed: 'Panel de sesiones cerrado.',
+    noRoom: 'No hay espacio para el panel: la terminal necesita al menos 110 columnas.',
+    chipsUsage: 'Uso: /chips [on|off]',
+    chipsState: (on: boolean) => `Chips de herramientas ${on ? 'activados' : 'desactivados'}.`,
+    notifyUsage: 'Uso: /notify [on|off|segundos|blurred|always]',
+    notifyState: (on: boolean, min: number, blurred: boolean) => `Notificaciones ${on ? 'activadas' : 'desactivadas'}: turnos de más de ${min}s, ${blurred ? 'solo con la terminal en segundo plano' : 'siempre'}.`,
+    turnFailed: (d: string, f: string) => `El turno falló (${d}) · ${f}`,
+    turnDone: (d: string, f: string) => `Turno terminado en ${d} · ${f}`,
+    peerWrote: (f: string) => `Otra sesión te escribió · ${f}`,
+    promptSent: 'Prompt enviado',
+    risky: (r: string) => `Comando riesgoso: ${r}`,
+    ran: (what: string) => `${what} ejecutado`,
+    commit: 'Commit',
+    push: 'Push',
+    tests: 'Tests',
+    created: 'Creó',
+    edited: 'Editó',
+    turnSummary: (d: string, tools: number, cost: string) => `Turno ${d} · ${tools} tools · $${cost}`,
+    langSet: (l: string) => `Idioma: ${l}.`,
+    langUsage: 'Uso: /bc-lang [en|es]',
+    filesPaneTitle: 'Archivos',
+    sessionsPaneTitle: 'Sesiones',
+  },
 }
 
-const prStatus = (pr: PullRequest): { color: string; icon: string; label: string } => {
-  if (pr.state === 'MERGED') return { color: PR_COLORS.MERGED, icon: '✔', label: 'mergeada' }
-  if (pr.state === 'CLOSED') return { color: PR_COLORS.CLOSED, icon: '✘', label: 'cerrada' }
-  if (pr.isDraft) return { color: PR_COLORS.DRAFT, icon: '◌', label: 'borrador' }
-  if (pr.mergeable === 'CONFLICTING') return { color: PR_COLORS.CLOSED, icon: '⚠', label: 'conflictos' }
-  if (pr.checks === 'fail') return { color: PR_COLORS.CLOSED, icon: '✗', label: 'CI falla' }
-  if (pr.checks === 'pending') return { color: YELLOW, icon: '…', label: 'CI corriendo' }
-  return { color: PR_COLORS.OPEN, icon: '●', label: pr.checks === 'pass' ? 'lista para merge' : 'abierta' }
-}
+const t = () => TEXT[lang]
 
-const prColor = (pr: PullRequest): string => prStatus(pr).color
-
-const sgr = (hex: string): string => {
-  const n = parseInt(hex.slice(1), 16)
-  return `\x1b[38;2;${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}m`
-}
-
-const TAGS: Record<FileKind, string> = { attached: 'adj', read: 'leído', written: 'nuevo', edited: 'editado' }
+const tagOf = (kind: FileKind): string => ({ attached: t().tagAttached, read: t().tagRead, written: t().tagWritten, edited: t().tagEdited })[kind]
 
 async function safe(fn: () => Promise<unknown>) {
   try {
@@ -102,11 +191,13 @@ async function safe(fn: () => Promise<unknown>) {
   }
 }
 
-async function refreshRepo($: EngineInterface) {
-  await safe(() => refreshRepoUnsafe($))
+async function refreshRepo($: EngineInterface, force = false) {
+  await safe(() => refreshRepoUnsafe($, force))
 }
 
-async function refreshRepoUnsafe($: EngineInterface) {
+const PR_CACHE_MS = 300000
+
+async function refreshRepoUnsafe($: EngineInterface, force: boolean) {
   const cwd = await $.session.cwd()
   const branchRun = await $.process.run(['git', 'rev-parse', '--abbrev-ref', 'HEAD'])
   if (branchRun.exitCode !== 0) {
@@ -120,12 +211,21 @@ async function refreshRepoUnsafe($: EngineInterface) {
   let prs: PullRequest[] = []
   let hasGh = false
   if (branch !== 'HEAD') {
-    const listed = await $.process
-      .run(['gh', 'pr', 'list', '--head', branch, '--state', 'all', '--limit', '5', '--json', 'number,title,state,isDraft,url,mergeable,statusCheckRollup'])
-      .catch(() => null)
-    if (listed !== null && listed.exitCode === 0) {
-      hasGh = true
-      prs = (JSON.parse(listed.stdout) as RawPr[]).map(({ statusCheckRollup, ...pr }) => ({ ...pr, checks: checksOf(statusCheckRollup) }))
+    const cacheKey = `prs:${cwd}:${branch}`
+    const now = await $.clock.now()
+    const cached = (await $.store.get(cacheKey)) as { at: number; prs: PullRequest[]; hasGh: boolean } | undefined
+    if (!force && cached !== undefined && now - cached.at < PR_CACHE_MS) {
+      prs = cached.prs
+      hasGh = cached.hasGh
+    } else {
+      const listed = await $.process
+        .run(['gh', 'pr', 'list', '--head', branch, '--state', 'all', '--limit', '5', '--json', 'number,title,state,isDraft,url,mergeable,statusCheckRollup'])
+        .catch(() => null)
+      if (listed !== null && listed.exitCode === 0) {
+        hasGh = true
+        prs = (JSON.parse(listed.stdout) as RawPr[]).map(({ statusCheckRollup, ...pr }) => ({ ...pr, checks: checksOf(statusCheckRollup) }))
+      }
+      await $.store.set(cacheKey, { at: now, prs, hasGh })
     }
   }
   const info: RepoInfo = { folder: cwd.split('/').pop() ?? cwd, branch, added, removed, prs, hasGh }
@@ -140,19 +240,6 @@ let liveCost = 0
 let tickCount = 0
 let sessionStartedAt = 0
 let turnTimer: { cancel: () => void } | null = null
-
-const RISKS: { re: RegExp; label: string }[] = [
-  { re: /\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|--recursive)/i, label: 'rm -rf' },
-  { re: /\bgit\s+push\b.*(--force|\s-f\b)/i, label: 'push --force' },
-  { re: /\bgit\s+reset\s+--hard/i, label: 'reset --hard' },
-  { re: /\bgit\s+clean\s+-[a-z]*f/i, label: 'git clean -f' },
-  { re: /\bdrop\s+(table|database|schema)\b/i, label: 'DROP' },
-  { re: /\btruncate\s+table\b/i, label: 'TRUNCATE' },
-  { re: /\bmkfs\b|\bdd\s+if=/i, label: 'disco' },
-  { re: /\bchmod\s+-R\s+777/i, label: 'chmod 777' },
-]
-
-const riskOf = (command: string): string | null => RISKS.find(r => r.re.test(command))?.label ?? null
 
 const TOOL_STYLE: Record<string, { icon: string; color: string }> = {
   Bash: { icon: '▶', color: '#58a6ff' },
@@ -212,7 +299,7 @@ async function finishTurn($: EngineInterface, seconds: number) {
   const cost = Math.max(0, (await currentCost($)) - costBase)
   await update($, live, () => null)
   await update($, last, () => ({ seconds, tools: turnTools, cost }))
-  await addTimeline($, '✔', `Turno ${formatSeconds(seconds)} · ${turnTools} tools · $${cost.toFixed(2)}`)
+  await addTimeline($, '✔', t().turnSummary(formatSeconds(seconds), turnTools, cost.toFixed(2)))
 }
 
 let myId = ''
@@ -253,7 +340,7 @@ async function unpublishSelf($: EngineInterface) {
 
 async function remember($: EngineInterface, path: string, kind: FileKind) {
   if (kind === 'written' || kind === 'edited') {
-    await addTimeline($, kind === 'written' ? '✚' : '✎', `${kind === 'written' ? 'Creó' : 'Editó'} ${path.split('/').pop()}`)
+    await addTimeline($, kind === 'written' ? '✚' : '✎', `${kind === 'written' ? t().created : t().edited} ${path.split('/').pop()}`)
   }
   await update($, files, list => [...list.filter(one => !(one.path === path && one.kind === kind)), { path, kind }].slice(-MAX_FILES))
 }
@@ -272,6 +359,10 @@ export const register: Register = on => {
       argumentHint: '[on|off|segundos|blurred|always]',
     })
     await $.command.register({ name: 'files', description: 'Show or hide the side pane with attached and generated files' })
+    await $.command.register({ name: 'bc-lang', description: 'Interface language: en or es', argumentHint: '[en|es]' })
+    const savedLang = await $.store.get('lang')
+    const envLang = (await $.env.get('LANG')) ?? ''
+    lang = savedLang === 'es' || savedLang === 'en' ? savedLang : envLang.startsWith('es') ? 'es' : 'en'
     await $.command.register({ name: 'sessions', description: 'Show or hide the pane with every open session' })
     sessionStartedAt = await $.clock.now()
     await $.command.register({ name: 'timeline', description: 'Show or hide the session timeline pane' })
@@ -306,31 +397,41 @@ export const register: Register = on => {
     const isOpen = (await $.ui.panes()).some(pane => pane.id === PANE)
     if (isOpen) {
       await $.ui.close({ id: PANE })
-      return { text: 'Panel de archivos cerrado.' }
+      return { text: t().filesClosed }
     }
-    const opened = await $.ui.open({ id: PANE, title: 'Archivos', columns: 42 })
-    return { text: opened.isPlaced ? 'Panel de archivos abierto.' : 'No hay espacio para el panel: la terminal necesita al menos 110 columnas.' }
+    const opened = await $.ui.open({ id: PANE, title: t().filesPaneTitle, columns: 42 })
+    return { text: opened.isPlaced ? t().filesOpened : t().noRoom }
   })
 
   on('command.run', { command: 'timeline' }, async $ => {
     const isOpen = (await $.ui.panes()).some(pane => pane.id === TIMELINE_PANE)
     if (isOpen) {
       await $.ui.close({ id: TIMELINE_PANE })
-      return { text: 'Línea de tiempo cerrada.' }
+      return { text: t().timelineClosed }
     }
-    const opened = await $.ui.open({ id: TIMELINE_PANE, title: 'Línea de tiempo', columns: 42 })
-    return { text: opened.isPlaced ? 'Línea de tiempo abierta.' : 'No hay espacio para el panel: la terminal necesita al menos 110 columnas.' }
+    const opened = await $.ui.open({ id: TIMELINE_PANE, title: t().timelineTitle, columns: 42 })
+    return { text: opened.isPlaced ? t().timelineOpened : t().noRoom }
   })
 
   on('command.run', { command: 'chips' }, async ($, e) => {
     const arg = e.args.trim().toLowerCase()
     if (arg !== 'on' && arg !== 'off' && arg !== '') {
-      return { text: 'Uso: /chips [on|off]' }
+      return { text: t().chipsUsage }
     }
     const isOn = arg === '' ? !(await read($, chips)) : arg === 'on'
     await update($, chips, () => isOn)
     await $.store.set('chips', isOn)
-    return { text: `Chips de herramientas ${isOn ? 'activados' : 'desactivados'}.` }
+    return { text: t().chipsState(isOn) }
+  })
+
+  on('command.run', { command: 'bc-lang' }, async ($, e) => {
+    const arg = e.args.trim().toLowerCase()
+    if (arg !== 'en' && arg !== 'es') {
+      return { text: t().langUsage }
+    }
+    lang = arg
+    await $.store.set('lang', arg)
+    return { text: t().langSet(arg) }
   })
 
   on('command.run', { command: 'sessions' }, async $ => {
@@ -338,10 +439,10 @@ export const register: Register = on => {
     const isOpen = (await $.ui.panes()).some(pane => pane.id === SESSIONS_PANE)
     if (isOpen) {
       await $.ui.close({ id: SESSIONS_PANE })
-      return { text: 'Panel de sesiones cerrado.' }
+      return { text: t().sessionsClosed }
     }
-    const opened = await $.ui.open({ id: SESSIONS_PANE, title: 'Sesiones', columns: 42 })
-    return { text: opened.isPlaced ? 'Panel de sesiones abierto.' : 'No hay espacio para el panel: la terminal necesita al menos 110 columnas.' }
+    const opened = await $.ui.open({ id: SESSIONS_PANE, title: t().sessionsPaneTitle, columns: 42 })
+    return { text: opened.isPlaced ? t().sessionsOpened : t().noRoom }
   })
 
   on('command.run', { command: 'notify' }, async ($, e) => {
@@ -354,11 +455,10 @@ export const register: Register = on => {
     } else if (/^\d+$/.test(arg)) {
       settings.minSeconds = Number(arg)
     } else if (arg !== '') {
-      return { text: 'Uso: /notify [on|off|segundos|blurred|always]' }
+      return { text: t().notifyUsage }
     }
     await $.store.set('notify', settings)
-    const when = settings.isOnlyBlurred ? 'solo con la terminal en segundo plano' : 'siempre'
-    return { text: `Notificaciones ${settings.isEnabled ? 'activadas' : 'desactivadas'}: turnos de más de ${settings.minSeconds}s, ${when}.` }
+    return { text: t().notifyState(settings.isEnabled, settings.minSeconds, settings.isOnlyBlurred) }
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -375,7 +475,7 @@ export const register: Register = on => {
       const isFailure = e.reason === 'error' || e.reason === 'refusal'
       if (isMainLoop && !e.isAborted && (isFailure || seconds >= settings.minSeconds) && (await shouldNotify($, settings))) {
         const folder = (await $.session.cwd()).split('/').pop() ?? ''
-        const text = isFailure ? `El turno falló (${formatSeconds(seconds)}) · ${folder}` : `Turno terminado en ${formatSeconds(seconds)} · ${folder}`
+        const text = isFailure ? t().turnFailed(formatSeconds(seconds), folder) : t().turnDone(formatSeconds(seconds), folder)
         void $.ui.notify(text, { title: 'Claude Code' })
       }
     })
@@ -387,7 +487,7 @@ export const register: Register = on => {
       const isPeer = e.origin.kind === 'peer' || e.origin.kind === 'peer-send-message'
       if (e.agentId === undefined && isPeer && (await shouldNotify($, await loadNotify($)))) {
         const folder = (await $.session.cwd()).split('/').pop() ?? ''
-        void $.ui.notify(`Otra sesión te escribió · ${folder}`, { title: 'Claude Code' })
+        void $.ui.notify(t().peerWrote(folder), { title: 'Claude Code' })
       }
     })
     return next(e)
@@ -402,7 +502,7 @@ export const register: Register = on => {
         if (!wasBusy) {
           void beginTurn($)
         }
-        await addTimeline($, '›', 'Prompt enviado')
+        await addTimeline($, '›', t().promptSent)
         for (const attachment of e.attachments ?? []) {
           pasted += attachment.filename === undefined ? 1 : 0
           await remember($, attachment.filename ?? `[${attachment.type} ${pasted}]`, 'attached')
@@ -423,16 +523,16 @@ export const register: Register = on => {
       }
       const risk = typeof command === 'string' ? riskOf(command) : null
       if (risk !== null) {
-        $.ui.toast(`⚠ Comando riesgoso: ${risk}`)
-        await addTimeline($, '⚠', `Comando riesgoso: ${risk}`)
+        $.ui.toast(`⚠ ${t().risky(risk)}`)
+        await addTimeline($, '⚠', t().risky(risk))
       }
     })
     const ran = await next(e)
     await safe(async () => {
       if (typeof command === 'string') {
-        const label = /\bgit\s+commit\b/.test(command) ? 'Commit' : /\bgit\s+push\b/.test(command) ? 'Push' : /\b(test|jest|vitest|pytest)\b/.test(command) ? 'Tests' : null
+        const label = /\bgit\s+commit\b/.test(command) ? t().commit : /\bgit\s+push\b/.test(command) ? t().push : /\b(test|jest|vitest|pytest)\b/.test(command) ? t().tests : null
         if (label !== null) {
-          await addTimeline($, '▶', `${label} ejecutado`)
+          await addTimeline($, '▶', t().ran(label))
         }
       }
       const kind = FILE_TOOLS[e.tool]
@@ -463,9 +563,9 @@ export const register: Register = on => {
     }
     if (info !== null && info.branch !== 'HEAD') {
       const pr = info.prs.find(one => one.state === 'OPEN') ?? info.prs[0]
-      const status = pr === undefined ? { color: GRAY, icon: '', label: '' } : prStatus(pr)
+      const status = pr === undefined ? { kind: 'open' as const, color: GRAY, icon: '' } : prStatus(pr)
       const branch = info.branch.length > 32 ? `…${info.branch.slice(-31)}` : info.branch
-      const detail = pr === undefined ? '' : ` ${status.icon} #${pr.number} ${status.label}`
+      const detail = pr === undefined ? '' : ` ${status.icon} #${pr.number} ${t()[status.kind]}`
       parts.push(`${sgr(status.color)}⎇ ${branch}${detail}\x1b[0m`)
     }
     if (parts.length === 0) {
@@ -509,11 +609,11 @@ export const register: Register = on => {
     const items = await read($, timeline)
     const width = Math.max(12, (e.props.bodyColumns ?? 30) - 10)
     if (items.length === 0) {
-      return <Text dimColor>Aún no hay hitos en esta sesión.</Text>
+      return <Text dimColor>{t().noEvents}</Text>
     }
     return (
       <Box flexDirection="column">
-        <Text bold>Línea de tiempo</Text>
+        <Text bold>{t().timelineTitle}</Text>
         {items.slice().reverse().map((item: TimelineItem, i: number) => (
           <Text key={i}>
             <Text dimColor>{`${item.at.padStart(5)} `}</Text>
@@ -531,12 +631,12 @@ export const register: Register = on => {
     const width = Math.max(12, (e.props.bodyColumns ?? 30) - 8)
 
     if (rows.length === 0) {
-      return <Text dimColor>Sin sesiones activas.</Text>
+      return <Text dimColor>{t().noSessions}</Text>
     }
 
     return (
       <Box flexDirection="column">
-        <Text bold>{`Sesiones abiertas (${rows.length})`}</Text>
+        <Text bold>{t().sessionsTitle(rows.length)}</Text>
         {rows.map(row => {
           const label = row.name === '' || row.name === row.id ? row.folder : row.name
           const isMine = row.id === myId
@@ -548,11 +648,11 @@ export const register: Register = on => {
                   label={shorten(label, width)}
                   onPress={() => {
                     void $.ui.copy({ text: `claude --resume ${row.id}`, surface: e.surface })
-                    $.ui.toast('Comando de resume copiado')
+                    $.ui.toast(t().resumeCopied)
                   }}
                 />
               </Box>
-              <Text color={row.status === 'busy' ? YELLOW : GRAY}>{`    ${row.status === 'busy' ? '◐ pensando' : '○ libre'}`}</Text>
+              <Text color={row.status === 'busy' ? YELLOW : GRAY}>{`    ${row.status === 'busy' ? t().thinking : t().idle}`}</Text>
               <Text dimColor>{`    ${shorten(`⎇ ${row.branch || '—'} · ${row.folder}`, width)}`}</Text>
             </Box>
           )
@@ -567,20 +667,20 @@ export const register: Register = on => {
     const info = await read($, repo)
     const width = Math.max(12, (e.props.bodyColumns ?? 30) - 10)
     const lastPr = info?.prs.find(one => one.state === 'OPEN') ?? info?.prs[0]
-    const branchColor = lastPr === undefined ? GRAY : prColor(lastPr)
+    const branchColor = lastPr === undefined ? GRAY : prStatus(lastPr).color
 
     return (
       <Box flexDirection="column">
         {info !== null && (
           <Box flexDirection="column" marginBottom={1}>
-            <Text bold>Entorno</Text>
+            <Text bold>{t().environment}</Text>
             <Text>{`▣ ${shorten(info.folder, width)}`}</Text>
             <Text color={branchColor}>{`⎇ ${shorten(info.branch, width)}`}</Text>
           </Box>
         )}
         {info !== null && (
           <Box flexDirection="column" marginBottom={1}>
-            <Text bold>Cambios</Text>
+            <Text bold>{t().changes}</Text>
             <Text>
               <Text color={PR_COLORS.OPEN}>{`+${info.added}`}</Text>
               {' '}
@@ -588,36 +688,36 @@ export const register: Register = on => {
             </Text>
             {info.prs.map(pr => (
               <Box key={`pr:${pr.number}`} flexDirection="row">
-                <Text color={prColor(pr)}>{'⎇ '}</Text>
+                <Text color={prStatus(pr).color}>{'⎇ '}</Text>
                 <Button
                   label={`${shorten(pr.title, width)} #${pr.number}`}
                   onPress={() => {
                     void $.ui.copy({ text: pr.url, surface: e.surface })
-                    $.ui.toast('URL del PR copiada')
+                    $.ui.toast(t().prCopied)
                   }}
                 />
               </Box>
             ))}
-            {!info.hasGh && <Text dimColor>Sin PRs: gh no responde.</Text>}
+            {!info.hasGh && <Text dimColor>{t().noPrs}</Text>}
           </Box>
         )}
-        <Button key="refresh" label="↻ Actualizar" onPress={() => refreshRepo($)} />
-        {list.length === 0 && <Text dimColor>Aún no hay archivos en esta sesión.</Text>}
+        <Button key="refresh" label={t().refresh} onPress={() => refreshRepo($, true)} />
+        {list.length === 0 && <Text dimColor>{t().noFiles}</Text>}
         {SECTIONS.map(section => {
           const rows: FileEntry[] = list.filter(one => section.kinds.includes(one.kind)).reverse()
           if (rows.length === 0) {
             return null
           }
           return (
-            <Box key={section.title} flexDirection="column" marginBottom={1}>
-              <Text bold>{section.title}</Text>
+            <Box key={section.kinds.join()} flexDirection="column" marginBottom={1}>
+              <Text bold>{section.title()}</Text>
               {rows.map(one => (
                 <Button
                   key={`${one.kind}:${one.path}`}
-                  label={`${TAGS[one.kind]} ${shorten(one.path, width)}`}
+                  label={`${tagOf(one.kind)} ${shorten(one.path, width)}`}
                   onPress={() => {
                     void $.ui.copy({ text: one.path, surface: e.surface })
-                    $.ui.toast('Ruta copiada')
+                    $.ui.toast(t().pathCopied)
                   }}
                 />
               ))}

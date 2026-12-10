@@ -3,6 +3,11 @@
 </p>
 
 <p align="center">
+  <img src="assets/demo.gif" alt="Animated demo: a mascot per session, envelope between terminals, /sessions pane" width="760">
+  <br><sub>Illustrative animation of the mascot, the envelope between two sessions and the <code>/sessions</code> pane. Not a screen recording.</sub>
+</p>
+
+<p align="center">
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-3fb950"></a>
   <img alt="Claude Code plugin" src="https://img.shields.io/badge/Claude%20Code-plugin-d97757">
   <img alt="status" src="https://img.shields.io/badge/status-v0.1%20experimental-d29922">
@@ -42,6 +47,7 @@ A pixel mascot next to your prompt. It is **unique per session**, so you know wh
 | `/notify` | **Native notifications** when a long turn ends, a turn fails, or another session writes to you. Only when the terminal is in the background. |
 | `/sessions` | **Every open session** in a side pane: color, name, branch, thinking or idle. Click to copy the resume command. |
 | `/files` | A side pane with the files you attached and the files Claude read, created or edited. Click to copy a path. |
+| `/bc-lang en\|es` | Interface language. Follows your `LANG` by default (English or Spanish). |
 | `/timeline` | The story of the session: prompts, edits, commits, tests, risky commands, per-turn cost. |
 
 ## Install
@@ -69,7 +75,7 @@ Then open a new session. Remove them with `claude plugin uninstall`.
 - PR status needs the [GitHub CLI](https://cli.github.com) (`gh`) signed in. Without it you still get the branch.
 - `better-cli` reads the mascot's name and color, so install both for the full effect.
 - Everything stays on your machine. Shared state between your sessions lives in the plugin store, and notifications go through your own configured channel.
-- **v0.1, experimental.** Built in a day. Expect rough edges, and please open an issue.
+- **v0.1, experimental.** Built in a day. Expect rough edges, and please open an issue. PR lookups are cached for 5 minutes (`↻ Refresh` in `/files` forces one).
 
 ## Roadmap
 
@@ -78,6 +84,7 @@ Then open a new session. Remove them with `claude plugin uninstall`.
 - [ ] Per-project mascot themes and accessories
 - [ ] Reviewer approval state on PRs
 - [ ] Persist the timeline across `--resume`
+- [ ] More languages
 
 ## How it works
 
