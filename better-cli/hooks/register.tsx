@@ -718,7 +718,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: SESSIONS_PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const rows = await read($, sessions)
+    const rows = (await read($, sessions)).map(row => ({ ...row, pr: row.pr ?? null, added: row.added ?? 0, removed: row.removed ?? 0, waitingFor: row.waitingFor ?? '', folder: row.folder ?? '' }))
     const width = Math.max(12, (e.props.bodyColumns ?? 30) - 8)
 
     if (rows.length === 0) {
