@@ -1,0 +1,17 @@
+{
+  "name": "session-mascot",
+  "version": "0.1.0",
+  "description": "A pixel mascot beside your prompt: a unique color per session, thinking animation, and mail animations when terminals talk to each other.",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "zThorium"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/zThorium/better-cli",
+  "homepage": "https://github.com/zThorium/better-cli",
+  "keywords": [
+    "claude-code",
+    "terminal",
+    "ux"
+  ]
+}

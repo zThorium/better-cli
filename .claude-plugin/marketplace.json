@@ -1,0 +1,38 @@
+{
+  "name": "better-cli",
+  "owner": {
+    "name": "zThorium"
+  },
+  "metadata": {
+    "description": "Make your Claude Code terminals feel alive: a colorful mascot per session, notifications, a live sessions view, timeline, tool chips and PR status."
+  },
+  "plugins": [
+    {
+      "name": "better-cli",
+      "source": "./better-cli",
+      "description": "Notifications, side panes (/files, /sessions, /timeline), live progress and cost, tool chips, risk alerts and git/PR status for Claude Code.",
+      "category": "productivity",
+      "keywords": [
+        "claude-code",
+        "cli",
+        "notifications",
+        "git",
+        "pull-request",
+        "statusline"
+      ]
+    },
+    {
+      "name": "session-mascot",
+      "source": "./session-mascot",
+      "description": "A pixel mascot beside your prompt: a unique color per session, thinking animation, and mail animations when terminals talk to each other.",
+      "category": "productivity",
+      "keywords": [
+        "claude-code",
+        "mascot",
+        "terminal",
+        "ux",
+        "animation"
+      ]
+    }
+  ]
+}

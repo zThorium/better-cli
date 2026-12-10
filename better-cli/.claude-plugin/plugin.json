@@ -1,0 +1,17 @@
+{
+  "name": "better-cli",
+  "version": "0.1.0",
+  "description": "Notifications, side panes (/files, /sessions, /timeline), live progress and cost, tool chips, risk alerts and git/PR status for Claude Code.",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "zThorium"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/zThorium/better-cli",
+  "homepage": "https://github.com/zThorium/better-cli",
+  "keywords": [
+    "claude-code",
+    "terminal",
+    "ux"
+  ]
+}

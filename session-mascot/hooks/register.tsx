@@ -1,0 +1,260 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { Mascot, Phase } from '../types'
+
+const mascotAtom = atom({ plugin: 'session-mascot', key: 'mascot' } as const, null)
+const phaseAtom = atom({ plugin: 'session-mascot', key: 'phase' } as const, 'idle')
+const frameAtom = atom({ plugin: 'session-mascot', key: 'frame' } as const, 0)
+const fromAtom = atom({ plugin: 'session-mascot', key: 'from' } as const, '')
+
+const PALETTE = ['#4f8cff', '#2ec4b6', '#b46bff', '#ff5fa2', '#f2c14e', '#6bd968', '#ff7a45', '#35c9e8']
+const SPARKS = ['·', '∙', '✦', '˚', '✧', '·']
+
+const toHex = (hue: number, sat: number, light: number): string => {
+  const k = (n: number) => (n + hue / 30) % 12
+  const a = sat * Math.min(light, 1 - light)
+  const f = (n: number) => Math.round(255 * (light - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)))))
+  return '#' + [f(0), f(8), f(4)].map(v => v.toString(16).padStart(2, '0')).join('')
+}
+
+const COLOR_NAMES: Record<string, string> = {
+  azul: '#4f8cff',
+  turquesa: '#2ec4b6',
+  violeta: '#b46bff',
+  rosa: '#ff5fa2',
+  amarillo: '#f2c14e',
+  verde: '#6bd968',
+  naranja: '#ff7a45',
+  cian: '#35c9e8',
+  rojo: '#e5484d',
+}
+
+const EXTRA = Array.from({ length: 16 }, (_, i) => toHex(i * 22.5 + 11, 0.7, 0.62))
+const ALL_COLORS = [...PALETTE, ...EXTRA]
+const STALE_MS = 30000
+const HEARTBEAT_MS = 10000
+
+type Claims = Record<string, { color: string; at: number }>
+
+const colorOrder = (name: string): string[] => {
+  let hash = 0
+  for (const ch of name) {
+    hash = (hash * 31 + ch.codePointAt(0)!) >>> 0
+  }
+  const start = hash % ALL_COLORS.length
+  return [...ALL_COLORS.slice(start), ...ALL_COLORS.slice(0, start)]
+}
+
+async function claimColor($: EngineInterface, name: string, isKeepingCurrent: boolean, wanted?: string): Promise<string | null> {
+  const id = await $.session.id()
+  const order = colorOrder(name)
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const now = await $.clock.now()
+    const held = await $.store.get('claims', { isVersioned: true })
+    const claims: Claims = { ...((held.value as Claims | undefined) ?? {}) }
+    for (const key of Object.keys(claims)) {
+      if (key !== id && now - claims[key].at > STALE_MS) {
+        delete claims[key]
+      }
+    }
+    const used = new Set(Object.entries(claims).filter(([key]) => key !== id).map(([, claim]) => claim.color))
+    if (wanted !== undefined && used.has(wanted)) {
+      return null
+    }
+    const own = claims[id]?.color
+    const color = wanted ?? (isKeepingCurrent && own !== undefined && !used.has(own) ? own : (order.find(c => !used.has(c)) ?? order[0]))
+    claims[id] = { color, at: now }
+    const written = await $.store.set('claims', claims, { ifVersion: held.version })
+    if (written.isSet) {
+      return color
+    }
+  }
+  return order[0]
+}
+
+async function releaseColor($: EngineInterface) {
+  const id = await $.session.id()
+  const held = await $.store.get('claims', { isVersioned: true })
+  const claims: Claims = { ...((held.value as Claims | undefined) ?? {}) }
+  delete claims[id]
+  await $.store.set('claims', claims, { ifVersion: held.version })
+}
+
+let heartbeat: { cancel: () => void } | null = null
+let currentName = ''
+
+async function applyName($: EngineInterface, name: string, isKeepingCurrent: boolean, wanted?: string): Promise<boolean> {
+  const color = await claimColor($, name, isKeepingCurrent, wanted)
+  if (color === null) {
+    return false
+  }
+  currentName = name
+  const mascot: Mascot = { name, color }
+  await update($, mascotAtom, () => mascot)
+  if (!isKeepingCurrent) {
+    await $.store.set(`mascot:${await $.session.id()}`, mascot)
+  }
+  heartbeat?.cancel()
+  heartbeat = $.clock.every(HEARTBEAT_MS, () => {
+    void applyName($, currentName, true)
+  })
+  return true
+}
+
+let timer: { cancel: () => void } | null = null
+let endTimer: { cancel: () => void } | null = null
+let current: Phase = 'idle'
+let base: Phase = 'idle'
+const SCENE_MS = 1800
+
+async function setPhase($: EngineInterface, phase: Phase) {
+  endTimer?.cancel()
+  endTimer = null
+  current = phase
+  if (phase === 'idle' || phase === 'thinking') {
+    base = phase
+  }
+  await update($, frameAtom, () => 0)
+  await update($, phaseAtom, () => phase)
+  timer?.cancel()
+  timer = null
+  if (phase !== 'idle') {
+    timer = $.clock.every(300, () => {
+      void update($, frameAtom, n => ((n ?? 0) + 1) % 1000)
+    })
+  }
+}
+
+async function playScene($: EngineInterface, scene: Phase, then: Phase | 'base') {
+  await setPhase($, scene)
+  endTimer = $.clock.after(SCENE_MS, () => {
+    void setPhase($, then === 'base' ? base : then)
+  })
+}
+
+export const register: Register = on => {
+  on('command.run', { command: 'rename' }, async ($, e, next) => {
+    const name = e.args.trim()
+    if (name !== '') {
+      await applyName($, name, false)
+    }
+    return next(e)
+  })
+
+  on('command.run', { command: 'mascot-color' }, async ($, e) => {
+    const arg = e.args.trim().toLowerCase()
+    const wanted = COLOR_NAMES[arg] ?? (/^#[0-9a-f]{6}$/.test(arg) ? arg : undefined)
+    if (wanted === undefined) {
+      return { text: `Uso: /mascot-color <${Object.keys(COLOR_NAMES).join('|')}|#rrggbb>` }
+    }
+    if (currentName === '') {
+      return { text: 'Primero ponle nombre a la sesión con /rename <nombre>.' }
+    }
+    const isSet = await applyName($, currentName, false, wanted)
+    return { text: isSet ? `Color ${arg} listo.` : `El color ${arg} ya lo usa otra sesión abierta. Elige otro.` }
+  })
+
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: 'mascot-color',
+      description: 'Change the mascot color (azul, rojo, verde, ... or #rrggbb)',
+      argumentHint: '[color]',
+    })
+    const saved = (await $.store.get(`mascot:${await $.session.id()}`)) as Mascot | undefined
+    const live = (await $.state.get({ plugin: 'session-mascot', key: 'mascot' } as const)).value ?? undefined
+    if (saved === undefined && live !== undefined) {
+      await applyName($, live.name, false, live.color)
+    }
+    if (saved === undefined && live === undefined) {
+      await applyName($, await $.session.id(), false)
+    }
+    if (saved !== undefined) {
+      const isRestored = await applyName($, saved.name, false, saved.color)
+      if (!isRestored) {
+        await applyName($, saved.name, false)
+      }
+    }
+    return next(e)
+  })
+
+  on('session.end', async ($, e, next) => {
+    heartbeat?.cancel()
+    await releaseColor($)
+    return next(e)
+  })
+
+  on('prompt.submit', async ($, e, next) => {
+    if (e.command === undefined) {
+      await setPhase($, 'thinking')
+    }
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    if (current === 'pinged' || current === 'mail') {
+      base = 'idle'
+    } else {
+      await setPhase($, 'idle')
+    }
+    return next(e)
+  })
+
+  on('session.receive', async ($, e, next) => {
+    if (e.agentId === undefined && (e.origin.kind === 'peer' || e.origin.kind === 'peer-send-message')) {
+      await update($, fromAtom, () => e.text.replace(/\s+/g, ' ').slice(0, 24))
+      await playScene($, 'mail', 'pinged')
+      $.ui.toast('Otra sesión le habló a esta')
+    }
+    return next(e)
+  })
+
+  on('session.send', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      await playScene($, 'sending', 'base')
+    }
+    return next(e)
+  })
+
+  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+    const mascot = await read($, mascotAtom)
+    if (mascot === null || e.props.maxColumns < 14) {
+      return next(e)
+    }
+    const phase = await read($, phaseAtom)
+    const frame = await read($, frameAtom)
+    const from = await read($, fromAtom)
+    const { Box, Text } = $.ui.resolve(e)
+    const c = mascot.color
+    const spark = (offset: number) => (phase === 'thinking' ? SPARKS[(frame + offset) % SPARKS.length] : ' ')
+    const isBlink = phase === 'thinking' && frame % 4 === 3
+    const isWave = (phase === 'pinged' && frame % 2 === 0) || (phase === 'sending' && frame < 2) || (phase === 'mail' && frame >= 4)
+    const head = isBlink ? '▐▀███▀▌' : isWave ? '▟▛███▜▙' : '▐▛███▜▌'
+    const body = '▝▜█████▛▘'
+    const legs = phase === 'idle' || frame % 2 === 0 ? '▘▘ ▝▝' : '▝▝ ▘▘'
+    const alert = phase === 'pinged' && frame % 2 === 0 ? '!' : ' '
+    const envelopeRow = Math.min(Math.floor(frame / 2), 2)
+    const extra = (row: number): string => {
+      if (phase === 'sending' && row === 0 && frame >= 1 && frame <= 4) {
+        return `${' '.repeat(frame - 1)}✉`
+      }
+      if (phase === 'mail' && row === envelopeRow) {
+        return ' ✉'
+      }
+      return ''
+    }
+    const rows = [`${spark(0)}${head}${spark(3)}${alert}`, `${body}${spark(1)}`, `  ${legs}  ${spark(4)}`]
+
+    return (
+      <Box flexDirection="column">
+        {rows.map((row, i) => (
+          <Text key={i} color={c}>
+            {row.padEnd(10)}
+            <Text color="#ffd866" bold>{extra(i).padEnd(4)}</Text>
+          </Text>
+        ))}
+        {phase === 'pinged' && from !== '' ? <Text color={c} dimColor>{`← ${from}`}</Text> : null}
+      </Box>
+    )
+  })
+}
