@@ -408,6 +408,24 @@ async function remember($: EngineInterface, path: string, kind: FileKind) {
 
 const shorten = (path: string, width: number): string => (path.length <= width ? path : `…${path.slice(path.length - width + 1)}`)
 
+async function togglePane($: EngineInterface, name: string): Promise<string> {
+  if (name === 'files') {
+    void refreshRepo($)
+  } else if (name === 'sessions') {
+    void publishSelf($)
+  }
+  const target = { files: [PANE, t().filesPaneTitle], sessions: [SESSIONS_PANE, t().sessionsPaneTitle], timeline: [TIMELINE_PANE, t().timelineTitle] }[name]
+  if (target === undefined) {
+    return ''
+  }
+  if ((await $.ui.panes()).some(pane => pane.id === target[0])) {
+    await $.ui.close({ id: target[0] })
+    return ''
+  }
+  const opened = await $.ui.open({ id: target[0], title: target[1], columns: 42, closeOnEscape: true })
+  return opened.isPlaced ? '' : t().noRoom
+}
+
 export const register: Register = on => {
   let pasted = 0
   let refresher: { cancel: () => void } | null = null
@@ -456,6 +474,30 @@ export const register: Register = on => {
     turnTimer?.cancel()
     await unpublishSelf($)
     return next(e)
+  })
+
+  on('ui.message', async ($, e, next) => {
+    const data = e.data as { open?: string } | null
+    if (data !== null && typeof data === 'object' && typeof data.open === 'string') {
+      const problem = await togglePane($, data.open)
+      if (problem !== '') {
+        $.ui.toast(problem)
+      }
+    }
+    return next(e)
+  })
+
+  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+    if (e.props.maxColumns < 12) {
+      return next(e)
+    }
+    const { Box, Client } = $.ui.resolve(e)
+    const mascot = (await $.state.get({ plugin: 'session-mascot', key: 'mascot' } as const)).value as { color?: string } | null | undefined
+    return (
+      <Box>
+        <Client key="dock" module="./dock.tsx" props={{ color: mascot?.color ?? '#8b949e' }} />
+      </Box>
+    )
   })
 
   on('command.run', { command: 'files' }, async $ => {
