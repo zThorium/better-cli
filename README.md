@@ -34,7 +34,8 @@ A pixel mascot next to your prompt. It is **unique per session**, so you know wh
 | **Alive while it thinks** | Blinks, walks and throws sparks while Claude works. |
 | **Terminals talk, it shows** | One session messages another: the sender throws an envelope, the receiver gets it, jumps, and shows `!`. |
 | **Remembers you** | `claude --resume` brings back the name and the color. |
-| **Pick your own** | `/mascot-color azul` or `/mascot-color #ff8800` |
+| **Pick your own** | `/mascot-color blue` or `/mascot-color #ff8800` |
+| **Share it** | `/mascot-card` saves a 1200×630 image of your mascot to `~/Downloads` (PNG on macOS, SVG elsewhere). Post it, put it in your profile. |
 
 ## better-cli
 
@@ -76,6 +77,16 @@ Then open a new session. Remove them with `claude plugin uninstall`.
 - `better-cli` reads the mascot's name and color, so install both for the full effect.
 - Everything stays on your machine. Shared state between your sessions lives in the plugin store, and notifications go through your own configured channel.
 - **v0.1, experimental.** Built in a day. Expect rough edges, and please open an issue. PR lookups are cached for 5 minutes (`↻ Refresh` in `/files` forces one).
+
+## Show your terminals
+
+Run `/mascot-card`, then share the image with your color and name. Using it on a project? Add the badge to your README:
+
+```markdown
+[![terminals: better-cli](https://img.shields.io/badge/terminals-better--cli-ff5fa2)](https://github.com/zThorium/better-cli)
+```
+
+[![terminals: better-cli](https://img.shields.io/badge/terminals-better--cli-ff5fa2)](https://github.com/zThorium/better-cli)
 
 ## Roadmap
 

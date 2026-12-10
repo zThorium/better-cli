@@ -28,6 +28,15 @@ const COLOR_NAMES: Record<string, string> = {
   naranja: '#ff7a45',
   cian: '#35c9e8',
   rojo: '#e5484d',
+  blue: '#4f8cff',
+  teal: '#2ec4b6',
+  purple: '#b46bff',
+  pink: '#ff5fa2',
+  yellow: '#f2c14e',
+  green: '#6bd968',
+  orange: '#ff7a45',
+  cyan: '#35c9e8',
+  red: '#e5484d',
 }
 
 const EXTRA = Array.from({ length: 16 }, (_, i) => toHex(i * 22.5 + 11, 0.7, 0.62))
@@ -102,6 +111,20 @@ async function applyName($: EngineInterface, name: string, isKeepingCurrent: boo
   return true
 }
 
+const escapeXml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+
+const cardSvg = (name: string, color: string): string => {
+  const unit = 40
+  const rect = (px: number, py: number, w: number, h: number, fill: string) =>
+    `<rect x="${110 + px * unit}" y="${170 + py * unit}" width="${w * unit}" height="${h * unit}" rx="${unit * 0.18}" fill="${fill}"/>`
+  const pet = [rect(0, 2, 1, 3, color), rect(9, 2, 1, 3, color), rect(1, 0, 8, 6, color), rect(2, 2, 1, 2, '#14161b'), rect(7, 2, 1, 2, '#14161b'), ...[1, 3, 6, 8].map(x => rect(x, 6, 1, 2, color))].join('')
+  const label = escapeXml(name.length > 18 ? `${name.slice(0, 17)}…` : name)
+  const font = 'font-family="Menlo,Monaco,monospace"'
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1117"/><stop offset="1" stop-color="#1b1f2a"/></linearGradient></defs><rect width="1200" height="630" fill="url(#g)"/><rect width="14" height="630" fill="${color}"/>${pet}<text x="600" y="300" ${font} font-size="84" font-weight="700" fill="#f0f6fc">${label}</text><text x="600" y="360" ${font} font-size="30" fill="#8b949e">my Claude Code session</text><rect x="600" y="400" width="160" height="8" rx="4" fill="${color}"/><text x="110" y="585" ${font} font-size="26" fill="#6e7681">better-cli · github.com/zThorium/better-cli</text></svg>`
+}
+
+const slugOf = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'session'
+
 let timer: { cancel: () => void } | null = null
 let endTimer: { cancel: () => void } | null = null
 let current: Phase = 'idle'
@@ -142,23 +165,42 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('command.run', { command: 'mascot-card' }, async $ => {
+    const mascot = (await $.state.get({ plugin: 'session-mascot', key: 'mascot' } as const)).value
+    if (mascot === null || mascot === undefined || currentName === '') {
+      return { text: 'Name this session first with /rename <name>.' }
+    }
+    const home = (await $.env.get('HOME')) ?? ''
+    const base = `${home}/Downloads/mascot-card-${slugOf(mascot.name)}`
+    const label = mascot.name === (await $.session.id()) ? 'Claude Code' : mascot.name
+    try {
+      await $.fs.write(`${base}.svg`, cardSvg(label, mascot.color))
+    } catch {
+      return { text: 'Could not write the card to ~/Downloads.' }
+    }
+    const converted = await $.process.run(['sips', '-s', 'format', 'png', `${base}.svg`, '--out', `${base}.png`]).catch(() => null)
+    const isPng = converted !== null && converted.exitCode === 0
+    return { text: isPng ? `Card saved: ${base}.png (and .svg)` : `Card saved: ${base}.svg (open it in a browser to screenshot it)` }
+  })
+
   on('command.run', { command: 'mascot-color' }, async ($, e) => {
     const arg = e.args.trim().toLowerCase()
     const wanted = COLOR_NAMES[arg] ?? (/^#[0-9a-f]{6}$/.test(arg) ? arg : undefined)
     if (wanted === undefined) {
-      return { text: `Uso: /mascot-color <${Object.keys(COLOR_NAMES).join('|')}|#rrggbb>` }
+      return { text: 'Usage: /mascot-color <blue|teal|purple|pink|yellow|green|orange|cyan|red|#rrggbb> (azul, rojo, verde... also work)' }
     }
     if (currentName === '') {
-      return { text: 'Primero ponle nombre a la sesión con /rename <nombre>.' }
+      return { text: 'Name this session first with /rename <name>.' }
     }
     const isSet = await applyName($, currentName, false, wanted)
-    return { text: isSet ? `Color ${arg} listo.` : `El color ${arg} ya lo usa otra sesión abierta. Elige otro.` }
+    return { text: isSet ? `Color ${arg} set.` : `${arg} is already used by another open session. Pick another.` }
   })
 
   on('session.start', async ($, e, next) => {
+    await $.command.register({ name: 'mascot-card', description: 'Save a shareable image card of your mascot to ~/Downloads' })
     await $.command.register({
       name: 'mascot-color',
-      description: 'Change the mascot color (azul, rojo, verde, ... or #rrggbb)',
+      description: 'Change the mascot color (blue, red, green, ... or #rrggbb)',
       argumentHint: '[color]',
     })
     const saved = (await $.store.get(`mascot:${await $.session.id()}`)) as Mascot | undefined
@@ -204,7 +246,7 @@ export const register: Register = on => {
     if (e.agentId === undefined && (e.origin.kind === 'peer' || e.origin.kind === 'peer-send-message')) {
       await update($, fromAtom, () => e.text.replace(/\s+/g, ' ').slice(0, 24))
       await playScene($, 'mail', 'pinged')
-      $.ui.toast('Otra sesión le habló a esta')
+      $.ui.toast('Another session wrote to this one')
     }
     return next(e)
   })
